@@ -871,12 +871,9 @@ async function submitInbound() {
   saving.value = true
   let specObj: any = {}
   if (form.protocol === 'vless-reality') {
-    if (!realitySpec.server_name) {
-      realitySpec.server_name = 'dl.google.com'
-    }
-    if (!realitySpec.handshake_server) {
-      realitySpec.handshake_server = realitySpec.server_name
-    }
+    realitySpec.server_name = (realitySpec.server_name || '').trim() || 'dl.google.com'
+    // 表单未单独暴露 handshake_server，保存时始终与伪装域名 (SNI) 保持同步，避免残留默认值 dl.google.com 导致握手错位
+    realitySpec.handshake_server = realitySpec.server_name
     // 客户端公钥选填：若留空且私钥存在，尝试前端预先推导一次
     if (!realitySpec.public_key?.trim() && realitySpec.private_key?.trim()) {
       try {
