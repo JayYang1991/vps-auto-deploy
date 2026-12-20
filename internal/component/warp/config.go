@@ -119,6 +119,8 @@ func ValidateConfig(content string) error {
 func HumanizeWarpError(raw string) string {
 	lower := strings.ToLower(raw)
 	switch {
+	case strings.Contains(lower, "1070") || strings.Contains(lower, "referral code"):
+		return "Cloudflare 已于 2024-11 下线推荐码接口（code 1070）。面板已切换为直连 Cloudflare 免费注册接口，请升级至最新面板版本后重试。"
 	case strings.Contains(lower, "429") || strings.Contains(lower, "too many requests") || strings.Contains(lower, "rate limit"):
 		return "Cloudflare API 触发限流（429），请等待几分钟后再重试注册。"
 	case strings.Contains(lower, "timeout") || strings.Contains(lower, "deadline exceeded"):
@@ -463,39 +465,16 @@ func UpdateConfigOptions(content, endpoint string, mtu int, allowedIPs string) s
 	return strings.TrimSpace(strings.Join(out, "\n")) + "\n"
 }
 
-// RegisterAccount 调用 warp-go --register 生成首次账户配置，并默认注释 AllowedIPs 保持安全非全局模式
+// RegisterAccount 直接调用 Cloudflare 官方免费注册接口生成 warp.conf，默认注释 AllowedIPs 保持安全非全局模式
+// （规避旧版 warp-go --register 携带废弃 referrer 字段触发 code 1070 报错的问题）
 func RegisterAccount(deviceName string) (string, error) {
-	bin := GetBinaryPath()
-	if bin == "" {
-		return "", fmt.Errorf("warp-go 尚未安装，请先在「软件中心」安装")
-	}
-
-	compDir := GetComponentDir()
-	if err := os.MkdirAll(compDir, 0750); err != nil {
-		return "", fmt.Errorf("create component dir failed: %w", err)
-	}
-	confPath := GetConfigPath()
-	// 注册前备份现有配置文件，防止误点覆盖原有凭据
-	if oldData, err := os.ReadFile(confPath); err == nil && len(oldData) > 0 {
-		_ = os.WriteFile(confPath+".bak", oldData, 0600)
-	}
-
-	args := []string{"--register", "--config", confPath}
-	if cleanName := strings.TrimSpace(deviceName); cleanName != "" {
-		args = append(args, "--device-name", cleanName)
-	}
-
-	out, err := executil.RunCommand(45*time.Second, bin, args...)
+	confContent, summaryMsg, err := registerViaCloudflareAPI(deviceName)
 	if err != nil {
-		return out, fmt.Errorf("warp-go 注册失败: %w (%s)", err, strings.TrimSpace(out))
+		return summaryMsg, err
 	}
 
-	// 注册完成后默认置为安全非全局模式（注释 AllowedIPs），防止首次启动劫持 VPS 默认路由导致 SSH 断开
-	if content, exists, readErr := ReadConfig(); readErr == nil && exists {
-		summary := ParseConfigSummary(content)
-		safeContent := UpdateConfigOptions(content, summary.Endpoint, summary.MTU, "")
-		_ = SaveConfig(safeContent)
+	if err := SaveConfig(confContent); err != nil {
+		return summaryMsg, fmt.Errorf("保存 warp.conf 失败: %w", err)
 	}
-
-	return out, nil
+	return summaryMsg, nil
 }

@@ -184,4 +184,20 @@ PublicKey = xyz
 	if !trace.Active || trace.Warp != "on" || trace.Loc != "JP" || trace.Colo != "NRT" || trace.IP != "104.28.1.1" {
 		t.Fatalf("unexpected trace parse result: %+v", trace)
 	}
+	if hint := HumanizeWarpError(`{"code":1070,"message":"We are no longer accepting referral codes."}`); hint == "" {
+		t.Fatalf("expected humanized hint for code 1070")
+	}
+
+	priv, pub, err := generateX25519KeyPair()
+	if err != nil || len(priv) == 0 || len(pub) == 0 {
+		t.Fatalf("generateX25519KeyPair failed: %v", err)
+	}
+	conf := buildWarpConf("dev-uuid", priv, "tok-xyz", "free", "test-node", "", "")
+	if err := ValidateConfig(conf); err != nil {
+		t.Fatalf("generated warp.conf failed validation: %v\n%s", err, conf)
+	}
+	summary := ParseConfigSummary(conf)
+	if !summary.HasAccount || summary.DeviceID != "dev-uuid" || summary.Mode != "non_global" {
+		t.Fatalf("unexpected summary for generated warp.conf: %+v", summary)
+	}
 }
