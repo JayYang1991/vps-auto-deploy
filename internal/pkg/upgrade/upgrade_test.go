@@ -171,3 +171,54 @@ func TestVerifyFileSHA256(t *testing.T) {
 	}
 }
 
+func TestOverwriteSameArchAndDeletePackage(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Skip("unable to get current test executable")
+	}
+
+	// 预先放置一个同架构旧包（模拟不同 SHA-256 的历史包）
+	pkgDir := GetPackageDir()
+	oldID := "vps-panel-" + runtime.GOARCH + "-old00001"
+	oldBin := filepath.Join(pkgDir, oldID+".bin")
+	oldMeta := filepath.Join(pkgDir, oldID+".json")
+	if err := os.WriteFile(oldBin, []byte("old-binary"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldMeta, []byte(`{"package_id":"`+oldID+`","arch":"`+runtime.GOARCH+`","file_name":"old-pkg"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 上传新包，应自动覆盖移除同架构旧包
+	info, err := InspectAndSavePackage(exe, "vps-panel-new")
+	if err != nil {
+		t.Fatalf("InspectAndSavePackage failed: %v", err)
+	}
+	if _, err := os.Stat(oldBin); !os.IsNotExist(err) {
+		t.Fatalf("expected old same-arch binary removed after upload")
+	}
+	if _, err := os.Stat(oldMeta); !os.IsNotExist(err) {
+		t.Fatalf("expected old same-arch metadata removed after upload")
+	}
+
+	// 删除新包应同时移除 .bin 与 .json
+	if err := DeletePackage(info.PackageID); err != nil {
+		t.Fatalf("DeletePackage failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(pkgDir, info.PackageID+".bin")); !os.IsNotExist(err) {
+		t.Fatalf("expected package binary deleted")
+	}
+	if _, err := os.Stat(filepath.Join(pkgDir, info.PackageID+".json")); !os.IsNotExist(err) {
+		t.Fatalf("expected package metadata deleted")
+	}
+
+	// 再次删除应返回未找到错误
+	if err := DeletePackage(info.PackageID); err == nil {
+		t.Fatalf("expected error deleting non-existent package")
+	}
+	// 非法路径穿越 ID 应被拦截
+	if err := DeletePackage("../../etc/passwd"); err == nil {
+		t.Fatalf("expected error for traversal packageID")
+	}
+}
+

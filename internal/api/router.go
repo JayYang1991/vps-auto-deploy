@@ -84,6 +84,7 @@ func SetupRouter(webFS fs.FS) *gin.Engine {
 			api.POST("/system/self-upgrade", handler.SelfUpgradeSystem)
 			api.POST("/system/upgrade/package", handler.UploadUpgradePackage)
 			api.GET("/system/upgrade/packages", handler.ListUpgradePackages)
+			api.DELETE("/system/upgrade/packages/:id", handler.DeleteUpgradePackage)
 			api.POST("/system/upgrade/local", handler.ApplyLocalUpgrade)
 
 			// 组件管理

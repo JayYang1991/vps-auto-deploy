@@ -189,10 +189,11 @@ func StreamLogs(c *gin.Context) {
 		"sing-box.service":     true,
 		"cloudflared.service":  true,
 		"subconverter.service": true,
+		"warp-go.service":      true,
 		"vps-panel.service":    true,
 	}
 	if !allowedUnits[unit] {
-		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("未受管的服务单元: %s，仅允许查询 sing-box, cloudflared, subconverter 或 vps-panel 日志", unit)})
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("未受管的服务单元: %s，仅允许查询 sing-box, cloudflared, subconverter, warp-go 或 vps-panel 日志", unit)})
 		return
 	}
 
@@ -212,6 +213,8 @@ func StreamLogs(c *gin.Context) {
 		msg := fmt.Sprintf("[系统提示] 服务单元 %s 尚未在 Systemd 中注册。", unit)
 		if strings.HasPrefix(unit, "cloudflared") {
 			msg += " Cloudflared 客户端已安装，但尚未配置穿透隧道。请前往「配置中心 ➔ Cloudflared 隧道」创建并启动隧道后，系统才会自动生成该服务并输出运行日志。"
+		} else if strings.HasPrefix(unit, "warp-go") {
+			msg += " 请先前往「软件中心」安装 warp-go，并在「配置中心 ➔ Cloudflare WARP」完成首次注册与配置。"
 		} else {
 			msg += " 请先在软件中心完成安装或前往业务配置中心初始化该服务。"
 		}
@@ -298,6 +301,25 @@ func ListUpgradePackages(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, list)
+}
+
+// DeleteUpgradePackage 删除指定的已导入安装包
+func DeleteUpgradePackage(c *gin.Context) {
+	packageID := c.Param("id")
+	if err := upgrade.DeletePackage(packageID); err != nil {
+		status := http.StatusInternalServerError
+		if strings.Contains(err.Error(), "未找到") {
+			status = http.StatusNotFound
+		} else if strings.Contains(err.Error(), "非法") || strings.Contains(err.Error(), "越权") {
+			status = http.StatusBadRequest
+		}
+		c.JSON(status, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "安装包已删除",
+	})
 }
 
 // ApplyLocalUpgrade 将指定的已导入安装包应用至本机

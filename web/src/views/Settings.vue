@@ -81,7 +81,7 @@
       <div v-if="packages.length > 0" style="margin-top: 1.25rem;">
         <h4 style="font-size: 0.9rem; font-weight: 600; color: #cbd5e1; margin-bottom: 0.75rem; display: flex; align-items: center; justify-content: space-between;">
           <span>📦 已就绪的安装包仓库 ({{ packages.length }})</span>
-          <span style="font-size: 0.75rem; color: #94a3b8; font-weight: normal;">点击下方操作升级本机或分发至集群</span>
+          <span style="font-size: 0.75rem; color: #94a3b8; font-weight: normal;">同架构上传新包将自动覆盖旧包，可升级本机、分发或删除</span>
         </h4>
 
         <div style="display: flex; flex-direction: column; gap: 0.75rem;">
@@ -135,6 +135,16 @@
                   style="font-size: 0.8125rem; padding: 0.35rem 0.75rem; background: rgba(56, 189, 248, 0.2); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4);"
                 >
                   🚀 分发至集群节点 ({{ remoteNodes.length }})
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-danger"
+                  :disabled="isLocalUpgrading"
+                  @click="deletePackage(pkg)"
+                  style="font-size: 0.8125rem; padding: 0.35rem 0.7rem;"
+                  title="从安装包仓库中删除此包"
+                >
+                  🗑️ 删除
                 </button>
               </div>
             </div>
@@ -842,12 +852,33 @@ async function uploadPackageFile(file: File) {
     const res = await api.post('/system/upgrade/package', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     })
-    toast.success(`安装包上传成功！架构: ${res.data.arch}，版本: ${res.data.version}`)
+    toast.success(`安装包上传成功！架构: ${res.data.arch}，版本: ${res.data.version}（已自动覆盖同架构旧包）`)
     await loadPackages()
   } catch (err: any) {
     toast.error('安装包校验或上传失败: ' + (err.response?.data?.error || err.message))
   } finally {
     uploading.value = false
+  }
+}
+
+async function deletePackage(pkg: any) {
+  const ok = await showConfirm({
+    title: '确认删除安装包',
+    message: `确定要从仓库中删除 ${pkg.file_name} (${pkg.arch} - ${pkg.version}) 吗？删除后无法恢复。`,
+    confirmText: '确认删除',
+    danger: true,
+  })
+  if (!ok) return
+
+  try {
+    await api.delete(`/system/upgrade/packages/${encodeURIComponent(pkg.package_id)}`)
+    if (activeDistPkgId.value === pkg.package_id) {
+      activeDistPkgId.value = null
+    }
+    toast.success('安装包已删除')
+    await loadPackages()
+  } catch (err: any) {
+    toast.error('删除安装包失败: ' + (err.response?.data?.error || err.message))
   }
 }
 

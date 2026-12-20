@@ -48,6 +48,7 @@ func TestUploadAndListUpgradePackage(t *testing.T) {
 	r := gin.New()
 	r.POST("/api/system/upgrade/package", UploadUpgradePackage)
 	r.GET("/api/system/upgrade/packages", ListUpgradePackages)
+	r.DELETE("/api/system/upgrade/packages/:id", DeleteUpgradePackage)
 
 	exe, err := os.Executable()
 	if err != nil {
@@ -93,6 +94,15 @@ func TestUploadAndListUpgradePackage(t *testing.T) {
 
 	if wList.Code != http.StatusOK {
 		t.Fatalf("expected 200 on list, got %d", wList.Code)
+	}
+
+	// 验证删除
+	pkgID, _ := uploadResp["package_id"].(string)
+	reqDel, _ := http.NewRequest(http.MethodDelete, "/api/system/upgrade/packages/"+pkgID, nil)
+	wDel := httptest.NewRecorder()
+	r.ServeHTTP(wDel, reqDel)
+	if wDel.Code != http.StatusOK {
+		t.Fatalf("expected 200 on delete, got %d: %s", wDel.Code, wDel.Body.String())
 	}
 }
 

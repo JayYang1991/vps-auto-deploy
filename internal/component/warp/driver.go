@@ -359,7 +359,27 @@ func (d *Driver) Status() (component.ServiceStatus, error) {
 	}, nil
 }
 
+func (d *Driver) preflightStartCheck() error {
+	content, exists, err := ReadConfig()
+	if err != nil {
+		return fmt.Errorf("读取 warp.conf 失败: %w", err)
+	}
+	if !exists {
+		return fmt.Errorf("尚未生成 warp.conf，请先前往「配置中心 → Cloudflare WARP」完成首次注册或配置")
+	}
+	if err := ValidateConfig(content); err != nil {
+		return fmt.Errorf("warp.conf 配置不完整 (%v)，请前往「配置中心 → Cloudflare WARP」检查并保存", err)
+	}
+	if !HasTUNDevice() {
+		return fmt.Errorf("当前宿主机缺少 /dev/net/tun 设备（常见于 OpenVZ/LXC 容器），请前往「配置中心 → Cloudflare WARP」使用「一键导入为 Sing-box 出站」")
+	}
+	return nil
+}
+
 func (d *Driver) Start() error {
+	if err := d.preflightStartCheck(); err != nil {
+		return err
+	}
 	return d.systemd.Start()
 }
 
@@ -368,6 +388,9 @@ func (d *Driver) Stop() error {
 }
 
 func (d *Driver) Restart() error {
+	if err := d.preflightStartCheck(); err != nil {
+		return err
+	}
 	return d.systemd.Restart()
 }
 

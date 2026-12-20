@@ -235,7 +235,32 @@ func InspectAndSavePackage(srcPath, origFileName string) (*PackageInfo, error) {
 	}
 
 	metaBytes, _ := json.MarshalIndent(info, "", "  ")
-	_ = os.WriteFile(destMeta, metaBytes, 0600)
+	if err := os.WriteFile(destMeta, metaBytes, 0600); err != nil {
+		return nil, fmt.Errorf("保存安装包元数据失败: %w", err)
+	}
+
+	// 同架构覆盖清理：新包落盘成功后，自动移除仓库中同架构的旧包（保留其他架构包）
+	if entries, err := os.ReadDir(pkgDir); err == nil {
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+				continue
+			}
+			oldMetaPath := filepath.Join(pkgDir, entry.Name())
+			/* #nosec G304 - reading package directory metadata */
+			data, readErr := os.ReadFile(oldMetaPath)
+			if readErr != nil {
+				continue
+			}
+			var existing PackageInfo
+			if err := json.Unmarshal(data, &existing); err != nil {
+				continue
+			}
+			if existing.Arch == arch && existing.PackageID != "" && existing.PackageID != pkgID {
+				_ = os.Remove(filepath.Join(pkgDir, existing.PackageID+".bin"))
+				_ = os.Remove(oldMetaPath)
+			}
+		}
+	}
 
 	return info, nil
 }
@@ -269,18 +294,30 @@ func ListPackages() ([]PackageInfo, error) {
 			}
 		}
 	}
+	if list == nil {
+		list = []PackageInfo{}
+	}
 	return list, nil
 }
 
-// GetPackageBinaryPath 获取指定 packageID 的二进制完整路径 (严格校验路径合法性，防范目录穿越攻击)
-func GetPackageBinaryPath(packageID string) (string, error) {
+var validPkgIDRegex = regexp.MustCompile(`^[a-zA-Z0-9_\-\.]+$`)
+
+func validatePackageID(packageID string) (string, error) {
 	cleanID := strings.TrimSpace(packageID)
 	if cleanID == "" || strings.Contains(cleanID, "..") || strings.Contains(cleanID, "/") || strings.Contains(cleanID, "\\") {
 		return "", errors.New("非法的 package_id: 禁止包含路径穿越字符或目录分隔符")
 	}
-	validPkgIDRegex := regexp.MustCompile(`^[a-zA-Z0-9_\-\.]+$`)
 	if !validPkgIDRegex.MatchString(cleanID) {
 		return "", errors.New("非法的 package_id: 仅支持字母、数字、短横线与下划线")
+	}
+	return cleanID, nil
+}
+
+// GetPackageBinaryPath 获取指定 packageID 的二进制完整路径 (严格校验路径合法性，防范目录穿越攻击)
+func GetPackageBinaryPath(packageID string) (string, error) {
+	cleanID, err := validatePackageID(packageID)
+	if err != nil {
+		return "", err
 	}
 
 	pkgDir := GetPackageDir()
@@ -293,6 +330,35 @@ func GetPackageBinaryPath(packageID string) (string, error) {
 		return binPath, nil
 	}
 	return "", fmt.Errorf("安装包 %s 未找到", cleanID)
+}
+
+// DeletePackage 从仓库中安全删除指定安装包及其元数据
+func DeletePackage(packageID string) error {
+	cleanID, err := validatePackageID(packageID)
+	if err != nil {
+		return err
+	}
+
+	pkgDir := GetPackageDir()
+	binPath := filepath.Join(pkgDir, cleanID+".bin")
+	metaPath := filepath.Join(pkgDir, cleanID+".json")
+	if !isPathSafe(pkgDir, binPath) || !isPathSafe(pkgDir, metaPath) {
+		return errors.New("【安全拦截】安装包路径越权")
+	}
+
+	_, binErr := os.Stat(binPath)
+	_, metaErr := os.Stat(metaPath)
+	if os.IsNotExist(binErr) && os.IsNotExist(metaErr) {
+		return fmt.Errorf("安装包 %s 未找到", cleanID)
+	}
+
+	if err := os.Remove(binPath); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("删除安装包文件失败: %w", err)
+	}
+	if err := os.Remove(metaPath); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("删除安装包元数据失败: %w", err)
+	}
+	return nil
 }
 
 // FindBestPackageForArch 为指定架构寻找最匹配的二进制文件路径

@@ -698,7 +698,11 @@ async function openLogs() {
       }
     })
   }
-  es.onerror = () => {}
+  es.onerror = () => {
+    if (logModal.lines.length === 0 && es.readyState === EventSource.CLOSED) {
+      logModal.lines.push('[ERROR] 无法建立 warp-go.service 日志流连接，请确认面板版本已包含 warp-go 日志白名单。')
+    }
+  }
   logModal.eventSource = es
 }
 

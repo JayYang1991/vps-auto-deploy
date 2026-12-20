@@ -577,7 +577,9 @@ async function openLogs(unit: string) {
     }
   })
   es.onerror = () => {
-    // 保持静默重连
+    if (logModal.lines.length === 0 && es.readyState === EventSource.CLOSED) {
+      logModal.lines.push(`[ERROR] 无法建立 ${unit} 日志流连接，请检查后端是否允许查看该服务日志或稍后重试。`)
+    }
   }
   logModal.eventSource = es
 }
