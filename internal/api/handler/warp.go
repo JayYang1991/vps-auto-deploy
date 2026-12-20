@@ -48,6 +48,28 @@ func GetWarpStatus(c *gin.Context) {
 	}
 
 	summary := warp.ParseConfigSummary(content)
+
+	var sbOutbound gin.H
+	if model.DB != nil {
+		var obType, obServer string
+		var obPort, obEnabled int
+		err := model.DB.QueryRow(
+			"SELECT type, server, server_port, enabled FROM outbounds WHERE tag = 'warp-out' LIMIT 1",
+		).Scan(&obType, &obServer, &obPort, &obEnabled)
+		if err == nil {
+			sbOutbound = gin.H{
+				"exists":      true,
+				"tag":         "warp-out",
+				"type":        obType,
+				"server":      obServer,
+				"server_port": obPort,
+				"enabled":     obEnabled == 1,
+			}
+		} else {
+			sbOutbound = gin.H{"exists": false, "tag": "warp-out"}
+		}
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"name":              status.Name,
 		"display_name":      status.DisplayName,
@@ -60,6 +82,7 @@ func GetWarpStatus(c *gin.Context) {
 		"binary_path":       warp.GetBinaryPath(),
 		"tun_available":     warp.HasTUNDevice(),
 		"detected":          warp.DetectWARPEnv(),
+		"singbox_outbound":  sbOutbound,
 		"summary":           summary,
 	})
 }
@@ -192,15 +215,31 @@ type WarpCheckRequest struct {
 }
 
 // CheckWarpTrace 检测当前 VPS / 代理 / WARP 网卡出口是否已通过 Cloudflare WARP
+// 注意：探测失败属于正常诊断结果，统一返回 HTTP 200 + ok:false，避免 Nginx/Cloudflare 拦截 502 吞掉具体错误原因
 func CheckWarpTrace(c *gin.Context) {
 	var req WarpCheckRequest
 	_ = c.ShouldBindJSON(&req)
 	res, err := warp.CheckTraceWithOptions(req.Mode, req.ProxyURL, req.Interface)
 	if err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+		c.JSON(http.StatusOK, gin.H{
+			"ok":     false,
+			"active": false,
+			"warp":   "error",
+			"mode":   req.Mode,
+			"error":  err.Error(),
+		})
 		return
 	}
-	c.JSON(http.StatusOK, res)
+	c.JSON(http.StatusOK, gin.H{
+		"ok":     true,
+		"ip":     res.IP,
+		"loc":    res.Loc,
+		"colo":   res.Colo,
+		"warp":   res.Warp,
+		"active": res.Active,
+		"mode":   res.Mode,
+		"target": res.Target,
+	})
 }
 
 // GetWarpLogs 获取 warp-go.service 的 systemctl status 与最近 journalctl 日志快照（兜底排查）

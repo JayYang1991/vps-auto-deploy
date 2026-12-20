@@ -263,7 +263,10 @@ func CheckTraceWithOptions(mode, proxyRaw, iface string) (TraceResult, error) {
 		res, err := checkTraceHTTP(&http.Client{Timeout: 10 * time.Second, Transport: transport}, traceURL)
 		res.Mode = "proxy"
 		res.Target = u.String()
-		return res, err
+		if err != nil {
+			return res, fmt.Errorf("通过代理 %s 检测失败: %w", u.String(), err)
+		}
+		return res, nil
 
 	case "interface":
 		cleanIface := strings.TrimSpace(iface)

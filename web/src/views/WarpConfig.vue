@@ -299,48 +299,64 @@
       </div>
     </div>
 
-    <!-- Sing-box 无缝联动 + 出口验证卡片（存在 warp.conf 或检测到本机 WARP 环境时展示） -->
+    <!-- Sing-box 无缝联动 + 出口验证卡片（自动识别当前运行方式 + 单一智能主按钮 + 折叠切换） -->
     <div v-if="!loading && (status.config_exists || status.detected.detected_proxy_url || status.detected.has_warp_interface)" class="card" style="margin-bottom: 1.5rem; border-color: rgba(56, 189, 248, 0.28);">
       <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 1rem;">
         <div>
-          <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
-            <span style="font-weight: 600; color: #f8fafc; font-size: 0.98rem;">🔗 Sing-box 分流联动与出口验证</span>
-            <span v-if="status.detected.has_warp_interface" class="badge badge-success" style="font-size: 0.68rem;">
-              已检测到 WARP 网卡
+          <div style="font-weight: 600; color: #f8fafc; font-size: 0.98rem;">🔗 Sing-box 分流联动与出口验证</div>
+          <div style="display: flex; gap: 0.75rem; flex-wrap: wrap; margin-top: 0.45rem; font-size: 0.8rem;">
+            <span style="color: #94a3b8;">
+              当前 WARP 方式：
+              <span class="badge badge-primary" style="font-size: 0.72rem;">{{ detectedWarpModeLabel }}</span>
             </span>
-            <span v-if="status.detected.detected_proxy_url" class="badge badge-primary" style="font-size: 0.68rem;">
-              已检测到代理 {{ status.detected.detected_proxy_url }}
+            <span style="color: #94a3b8;">
+              Sing-box <code style="color: #cbd5e1;">warp-out</code>：
+              <span :class="['badge', status.singbox_outbound.exists ? 'badge-success' : 'badge-secondary']" style="font-size: 0.72rem;">
+                {{ singboxOutboundLabel }}
+              </span>
             </span>
           </div>
-          <p style="color: #94a3b8; font-size: 0.82rem; margin-top: 0.3rem; line-height: 1.5;">
-            按需选择导入方式：<strong>WireGuard Endpoint</strong>（推荐，无需常驻进程，支持 LXC/无 TUN）；
-            <strong>SOCKS5 出站</strong>（复用本机 WARP 代理，适合官方客户端 / MASQUE）。
-          </p>
         </div>
 
-        <div style="display: flex; gap: 0.55rem; flex-wrap: wrap; align-items: center;">
+        <div style="display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center;">
           <button
-            @click="exportToSingbox('wireguard')"
-            :class="['btn', !status.detected.detected_proxy_url ? 'btn-primary' : 'btn-secondary']"
-            :disabled="exporting || !status.installed || !status.config_exists"
-            style="font-size: 0.8rem; padding: 0.42rem 0.8rem;"
-            title="从 warp.conf 导出 Sing-box 1.14 WireGuard endpoint（无需常驻进程）"
+            @click="exportToSingbox(recommendedExportMode)"
+            class="btn btn-primary"
+            :disabled="exporting || (recommendedExportMode === 'wireguard' && (!status.installed || !status.config_exists))"
+            style="font-size: 0.82rem; padding: 0.42rem 0.9rem;"
           >
-            {{ exporting ? '导出中...' : '📦 导入为 WireGuard Endpoint' }}
+            {{ exporting ? '同步中...' : primaryExportLabel }}
           </button>
           <button
-            @click="exportToSingbox('socks')"
-            :class="['btn', status.detected.detected_proxy_url ? 'btn-primary' : 'btn-secondary']"
-            :disabled="exporting"
-            style="font-size: 0.8rem; padding: 0.42rem 0.8rem;"
-            title="将本机 WARP SOCKS5 代理端口导入为 Sing-box socks 出站（适合官方客户端 / MASQUE）"
+            type="button"
+            @click="showExportModeSwitch = !showExportModeSwitch"
+            class="btn btn-secondary"
+            style="font-size: 0.78rem; padding: 0.4rem 0.7rem;"
           >
-            {{ exporting ? '导出中...' : '🔌 导入为 SOCKS5 出站' }}
+            {{ showExportModeSwitch ? '收起 ▴' : '切换模式 ▾' }}
           </button>
-          <router-link v-if="singboxExported" to="/services?tab=singbox&sub=outbounds" class="btn btn-secondary" style="font-size: 0.8rem; padding: 0.42rem 0.75rem;">
-            前往出站规则 →
+          <router-link v-if="singboxExported || status.singbox_outbound.exists" to="/services?tab=singbox&sub=outbounds" class="btn btn-secondary" style="font-size: 0.78rem; padding: 0.4rem 0.7rem;">
+            查看出站 →
           </router-link>
         </div>
+      </div>
+
+      <!-- 折叠的高级导出模式切换 -->
+      <div v-if="showExportModeSwitch" style="margin-top: 0.75rem; padding: 0.65rem 0.85rem; border-radius: 0.45rem; background: #0f172a; border: 1px dashed #334155; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.6rem; font-size: 0.8rem; color: #94a3b8;">
+        <span>
+          {{ recommendedExportMode === 'wireguard'
+            ? '当前优先推荐 WireGuard Endpoint（零额外进程、无 TUN 依赖）；如需复用本机官方客户端 / MASQUE 代理，可改用 SOCKS5 出站。'
+            : '当前优先推荐复用检测到的本地代理（适合官方客户端 / MASQUE）；若已生成 warp.conf，也可改用 WireGuard Endpoint。' }}
+        </span>
+        <button
+          type="button"
+          @click="exportToSingbox(recommendedExportMode === 'wireguard' ? 'socks' : 'wireguard')"
+          class="btn btn-secondary"
+          :disabled="exporting || (recommendedExportMode !== 'wireguard' && (!status.installed || !status.config_exists))"
+          style="font-size: 0.78rem; padding: 0.35rem 0.75rem;"
+        >
+          {{ recommendedExportMode === 'wireguard' ? '🔌 改用 SOCKS5 出站' : '📦 改用 WireGuard Endpoint' }}
+        </button>
       </div>
 
       <!-- 出口探测方式选择器（默认自动识别，支持手动覆盖） -->
@@ -371,6 +387,10 @@
         <button @click="checkTrace" class="btn btn-secondary" :disabled="checkingTrace" style="font-size: 0.8rem; padding: 0.35rem 0.8rem;">
           {{ checkingTrace ? '检测中...' : '🔍 检测出口状态' }}
         </button>
+      </div>
+
+      <div v-if="traceError" style="margin-top: 0.75rem; padding: 0.7rem 0.9rem; border-radius: 0.45rem; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.35); color: #fca5a5; font-size: 0.82rem; line-height: 1.5; word-break: break-all;">
+        ❌ <strong>探测失败：</strong>{{ traceError }}
       </div>
 
       <div v-if="traceResult" style="margin-top: 0.75rem; padding: 0.7rem 0.9rem; border-radius: 0.45rem; background: #0f172a; border: 1px solid #1e293b; display: flex; gap: 1.25rem; flex-wrap: wrap; align-items: center; font-size: 0.82rem;">
@@ -583,11 +603,13 @@ const checkingTrace = ref(false)
 const exporting = ref(false)
 const needsRestart = ref(false)
 const singboxExported = ref(false)
+const showExportModeSwitch = ref(false)
 const showRegisterPanel = ref(false)
 const registerOutput = ref('')
 const registerHint = ref('')
 
 const traceResult = ref<{ ip: string; loc: string; colo: string; warp: string; active: boolean; mode?: string; target?: string } | null>(null)
+const traceError = ref('')
 
 const probeForm = reactive({
   mode: 'auto' as 'auto' | 'direct' | 'proxy' | 'interface',
@@ -648,6 +670,14 @@ const status = reactive({
     detected_proxy_source: '',
     recommended_probe_mode: 'direct',
   },
+  singbox_outbound: {
+    exists: false,
+    tag: 'warp-out',
+    type: '',
+    server: '',
+    server_port: 0,
+    enabled: false,
+  },
   summary: {
     has_account: false,
     account_type: '',
@@ -676,6 +706,34 @@ const accountTypeLabel = computed(() => {
   if (t === 'team') return 'Zero Trust (Team)'
   if (t === 'plus') return 'WARP+'
   return '免费版 (Free)'
+})
+
+const detectedWarpModeLabel = computed(() => {
+  if (status.detected.has_warp_interface) return 'warp-go TUN (WARP 网卡)'
+  if (status.detected.detected_proxy_url) return `本地代理 (${status.detected.detected_proxy_url})`
+  if (status.config_exists) return '仅配置文件 (warp.conf)'
+  return '未配置'
+})
+
+const singboxOutboundLabel = computed(() => {
+  const ob = status.singbox_outbound
+  if (!ob.exists) return '未导入'
+  if (ob.type === 'wireguard') return 'WireGuard Endpoint'
+  if (ob.type === 'socks') return `SOCKS5 (${ob.server}:${ob.server_port})`
+  return ob.type || '已导入'
+})
+
+const recommendedExportMode = computed<'wireguard' | 'socks'>(() => {
+  if (status.config_exists) return 'wireguard'
+  if (status.detected.detected_proxy_url) return 'socks'
+  return 'wireguard'
+})
+
+const primaryExportLabel = computed(() => {
+  if (recommendedExportMode.value === 'wireguard') {
+    return '⚡ 一键同步到 Sing-box（WireGuard Endpoint · 推荐）'
+  }
+  return `⚡ 一键同步到 Sing-box（SOCKS5 → ${status.detected.detected_proxy_url}）`
 })
 
 const configForm = reactive({
@@ -848,12 +906,19 @@ async function serviceAction(action: 'start' | 'stop' | 'restart') {
 
 async function checkTrace() {
   checkingTrace.value = true
+  traceError.value = ''
   try {
     const res = await api.post('/warp/check', {
       mode: probeForm.mode,
       proxy_url: probeForm.proxy_url,
       interface: probeForm.interface,
     })
+    if (res.data?.ok === false) {
+      traceResult.value = null
+      traceError.value = res.data.error || '探测失败，未返回具体原因'
+      toast.error('检测失败: ' + traceError.value)
+      return
+    }
     traceResult.value = res.data
     if (res.data.active) {
       toast.success(`检测到 WARP 出口已生效（${res.data.ip} / ${res.data.loc}）`)
@@ -861,7 +926,9 @@ async function checkTrace() {
       toast.warning(`当前探测出口未走 WARP（warp=${res.data.warp}）。`)
     }
   } catch (err: any) {
-    toast.error('检测失败: ' + (err.response?.data?.error || err.message))
+    traceResult.value = null
+    traceError.value = err.response?.data?.error || err.message
+    toast.error('检测失败: ' + traceError.value)
   } finally {
     checkingTrace.value = false
   }
@@ -887,7 +954,9 @@ async function exportToSingbox(mode: 'wireguard' | 'socks' = 'wireguard') {
       proxy_url: isSocks ? targetProxy : '',
     })
     singboxExported.value = true
+    showExportModeSwitch.value = false
     toast.success(res.data.message || '已导入 Sing-box 出站规则')
+    await loadStatus()
   } catch (err: any) {
     const hint = err.response?.data?.human_error
     toast.error((err.response?.data?.error || err.message) + (hint ? `（${hint}）` : ''))
