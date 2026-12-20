@@ -266,7 +266,47 @@ func ExportSingboxOutbound(tag string) (ExportedOutbound, error) {
 		serverPort = int(p)
 	}
 
-	pretty, err := json.MarshalIndent(wg, "", "  ")
+	// 转换为 sing-box 1.11+ / 1.14 WireGuard endpoint 现代格式（address + peers），避免旧版 local_address 报错
+	modern := map[string]any{
+		"type": "wireguard",
+		"tag":  tag,
+	}
+	if v, ok := wg["private_key"]; ok {
+		modern["private_key"] = v
+	}
+	if v, ok := wg["mtu"]; ok {
+		modern["mtu"] = v
+	}
+	if addr, ok := wg["address"]; ok {
+		modern["address"] = addr
+	} else if localAddr, ok := wg["local_address"]; ok {
+		modern["address"] = localAddr
+	}
+	if peers, ok := wg["peers"]; ok {
+		modern["peers"] = peers
+	} else {
+		peer := map[string]any{
+			"allowed_ips": []string{"0.0.0.0/0", "::/0"},
+		}
+		if server != "" {
+			peer["address"] = server
+		}
+		if serverPort > 0 {
+			peer["port"] = serverPort
+		}
+		if pk, ok := wg["peer_public_key"]; ok && pk != "" {
+			peer["public_key"] = pk
+		}
+		if psk, ok := wg["pre_shared_key"]; ok && psk != "" {
+			peer["pre_shared_key"] = psk
+		}
+		if rsv, ok := wg["reserved"]; ok && rsv != nil {
+			peer["reserved"] = rsv
+		}
+		modern["peers"] = []map[string]any{peer}
+	}
+
+	pretty, err := json.MarshalIndent(modern, "", "  ")
 	if err != nil {
 		return ExportedOutbound{}, err
 	}

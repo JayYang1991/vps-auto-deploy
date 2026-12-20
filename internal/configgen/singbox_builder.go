@@ -23,10 +23,86 @@ type SingboxConfig struct {
 	NTP          interface{}              `json:"ntp,omitempty"`
 	Certificate  interface{}              `json:"certificate,omitempty"`
 	HTTPClients  []HTTPClientConfig       `json:"http_clients,omitempty"`
+	Endpoints    []map[string]interface{} `json:"endpoints,omitempty"`
 	Inbounds     []InboundConfig          `json:"inbounds"`
 	Outbounds    []map[string]interface{} `json:"outbounds"`
 	Route        *RouteConfig             `json:"route,omitempty"`
 	Experimental interface{}              `json:"experimental,omitempty"`
+}
+
+// normalizeWireGuardEndpoint 将旧版 sing-box WireGuard outbound (local_address/server/server_port/peer_public_key)
+// 规范化为 sing-box 1.11+ / 1.14 的 endpoints 语法 (address/peers)
+func normalizeWireGuardEndpoint(obMap map[string]interface{}) map[string]interface{} {
+	ep := map[string]interface{}{
+		"type": "wireguard",
+	}
+	if tag, ok := obMap["tag"]; ok {
+		ep["tag"] = tag
+	}
+	if v, ok := obMap["system"]; ok {
+		ep["system"] = v
+	}
+	if v, ok := obMap["name"]; ok {
+		ep["name"] = v
+	}
+	if v, ok := obMap["mtu"]; ok {
+		ep["mtu"] = v
+	}
+	if v, ok := obMap["private_key"]; ok {
+		ep["private_key"] = v
+	}
+	if v, ok := obMap["listen_port"]; ok {
+		ep["listen_port"] = v
+	}
+	if v, ok := obMap["workers"]; ok {
+		ep["workers"] = v
+	}
+	if v, ok := obMap["udp_timeout"]; ok {
+		ep["udp_timeout"] = v
+	}
+
+	// address (兼容旧版 local_address)
+	if addr, ok := obMap["address"]; ok {
+		ep["address"] = addr
+	} else if localAddr, ok := obMap["local_address"]; ok {
+		ep["address"] = localAddr
+	}
+
+	// peers (若已是新格式则保留，否则由 server/server_port/peer_public_key/pre_shared_key/reserved 转换)
+	if peers, ok := obMap["peers"]; ok {
+		ep["peers"] = peers
+	} else {
+		peer := map[string]interface{}{
+			"allowed_ips": []string{"0.0.0.0/0", "::/0"},
+		}
+		if s, ok := obMap["server"]; ok && s != "" {
+			peer["address"] = s
+		}
+		if p, ok := obMap["server_port"]; ok {
+			peer["port"] = p
+		}
+		if pk, ok := obMap["peer_public_key"]; ok && pk != "" {
+			peer["public_key"] = pk
+		}
+		if psk, ok := obMap["pre_shared_key"]; ok && psk != "" {
+			peer["pre_shared_key"] = psk
+		}
+		if rsv, ok := obMap["reserved"]; ok && rsv != nil {
+			peer["reserved"] = rsv
+		}
+		if pka, ok := obMap["persistent_keepalive_interval"]; ok {
+			peer["persistent_keepalive_interval"] = pka
+		}
+		ep["peers"] = []map[string]interface{}{peer}
+	}
+
+	// 兼容旧版拨号字段（例如 detour / bind_interface / routing_mark）
+	for _, k := range []string{"detour", "bind_interface", "inet4_bind_address", "inet6_bind_address", "routing_mark", "domain_resolver", "domain_strategy"} {
+		if v, ok := obMap[k]; ok {
+			ep[k] = v
+		}
+	}
+	return ep
 }
 
 type HTTPClientConfig struct {
@@ -202,7 +278,11 @@ func GenerateServerConfig() (*SingboxConfig, error) {
 						continue // 禁止通过 custom 冒充或覆盖系统保留出站类型
 					}
 					obMap["tag"] = tag
-					cfg.Outbounds = append(cfg.Outbounds, obMap)
+					if customType == "wireguard" {
+						cfg.Endpoints = append(cfg.Endpoints, normalizeWireGuardEndpoint(obMap))
+					} else {
+						cfg.Outbounds = append(cfg.Outbounds, obMap)
+					}
 					continue
 				}
 			}
@@ -229,7 +309,11 @@ func GenerateServerConfig() (*SingboxConfig, error) {
 				}
 			}
 
-			cfg.Outbounds = append(cfg.Outbounds, obMap)
+			if obType == "wireguard" {
+				cfg.Endpoints = append(cfg.Endpoints, normalizeWireGuardEndpoint(obMap))
+			} else {
+				cfg.Outbounds = append(cfg.Outbounds, obMap)
+			}
 		}
 	}
 

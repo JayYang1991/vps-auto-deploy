@@ -329,3 +329,55 @@ func TestGenerateServerConfig_CustomOutboundProtection(t *testing.T) {
 	}
 }
 
+func TestLegacyWireGuardMigratedToEndpoint(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "test_wg.db")
+	db, err := model.InitDB(dbPath)
+	if err != nil {
+		t.Fatalf("init db failed: %v", err)
+	}
+	defer db.Close()
+
+	legacySpec := `{"type":"wireguard","tag":"warp-out","server":"162.159.193.10","server_port":2408,"local_address":["172.16.0.2/32","2606:4700:110::2/128"],"private_key":"priv-key","peer_public_key":"pub-key","reserved":[1,2,3],"mtu":1280}`
+	_, err = db.Exec(
+		`INSERT INTO outbounds (tag, type, server, server_port, spec_json, priority, enabled, is_system, created_at, updated_at) VALUES (?, 'wireguard', ?, ?, ?, 20, 1, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+		"warp-out", "162.159.193.10", 2408, legacySpec,
+	)
+	if err != nil {
+		t.Fatalf("insert wireguard outbound failed: %v", err)
+	}
+
+	cfg, err := GenerateServerConfig()
+	if err != nil {
+		t.Fatalf("GenerateServerConfig failed: %v", err)
+	}
+
+	// 不应出现在 outbounds 中
+	for _, ob := range cfg.Outbounds {
+		if ob["tag"] == "warp-out" || ob["type"] == "wireguard" {
+			t.Fatalf("expected wireguard to be migrated out of outbounds, got %+v", ob)
+		}
+	}
+
+	// 应出现在 endpoints 中且不含旧字段 local_address
+	if len(cfg.Endpoints) != 1 {
+		t.Fatalf("expected 1 endpoint, got %d (%+v)", len(cfg.Endpoints), cfg.Endpoints)
+	}
+	ep := cfg.Endpoints[0]
+	if ep["tag"] != "warp-out" || ep["type"] != "wireguard" {
+		t.Fatalf("unexpected endpoint header: %+v", ep)
+	}
+	if _, hasLegacy := ep["local_address"]; hasLegacy {
+		t.Fatalf("legacy field local_address must not be present in endpoint: %+v", ep)
+	}
+	if _, hasAddr := ep["address"]; !hasAddr {
+		t.Fatalf("expected address field in endpoint: %+v", ep)
+	}
+	peers, ok := ep["peers"].([]map[string]interface{})
+	if !ok || len(peers) != 1 {
+		t.Fatalf("expected 1 peer in endpoint, got %+v", ep["peers"])
+	}
+	if peers[0]["address"] != "162.159.193.10" || peers[0]["public_key"] != "pub-key" {
+		t.Fatalf("unexpected peer fields: %+v", peers[0])
+	}
+}
+
