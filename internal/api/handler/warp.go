@@ -14,6 +14,7 @@ import (
 
 type WarpRegisterRequest struct {
 	DeviceName string `json:"device_name"`
+	TeamToken  string `json:"team_token"`
 }
 
 type WarpSaveConfigRequest struct {
@@ -148,12 +149,12 @@ func SaveWarpConfig(c *gin.Context) {
 	})
 }
 
-// RegisterWarpAccount 首次一键注册 Cloudflare WARP 账号并生成安全默认配置
+// RegisterWarpAccount 注册 Cloudflare WARP（支持免费版匿名注册与 Zero Trust / Teams JWT 绑定）
 func RegisterWarpAccount(c *gin.Context) {
 	var req WarpRegisterRequest
 	_ = c.ShouldBindJSON(&req)
 
-	output, err := warp.RegisterAccount(req.DeviceName)
+	output, err := warp.RegisterAccount(req.DeviceName, req.TeamToken)
 	if err != nil {
 		hint := warp.HumanizeWarpError(err.Error() + " " + output)
 		c.JSON(http.StatusInternalServerError, gin.H{
@@ -164,9 +165,14 @@ func RegisterWarpAccount(c *gin.Context) {
 		return
 	}
 
+	msg := "WARP 免费账号注册成功，已默认置为安全非全局模式"
+	if strings.TrimSpace(req.TeamToken) != "" {
+		msg = "Zero Trust (Teams) 设备注册成功，已默认置为安全非全局模式"
+	}
+
 	content, exists, _ := warp.ReadConfig()
 	c.JSON(http.StatusOK, gin.H{
-		"message":       "WARP 账号注册成功，已默认置为安全非全局模式",
+		"message":       msg,
 		"config_path":   warp.GetConfigPath(),
 		"config_exists": exists,
 		"output":        strings.TrimSpace(output),

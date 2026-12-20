@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -95,11 +96,36 @@ func buildWarpConf(deviceID, privKey, token, accountType, deviceName, peerPubKey
 	return sb.String()
 }
 
-// registerViaCloudflareAPI 直接调用 Cloudflare 官方免费注册接口（不携带已废弃的 referrer 字段，规避 warp-go code 1070 报错）
-func registerViaCloudflareAPI(deviceName string) (confContent string, summaryMsg string, err error) {
+var jwtExtractRegex = regexp.MustCompile(`(eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)`)
+
+// ExtractTeamJWT 从用户输入中安全提取 Cloudflare Access JWT Token
+// 兼容：纯 JWT、com.cloudflare.warp://...auth?token=eyJ... 回调链接或网页源码片段
+func ExtractTeamJWT(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if m := jwtExtractRegex.FindString(trimmed); m != "" {
+		return m
+	}
+	return ""
+}
+
+// registerViaCloudflareAPI 直接调用 Cloudflare 官方注册接口
+// - teamToken 为空时注册免费版 Consumer WARP（不携带已废弃的 referrer 字段，规避 code 1070）
+// - teamToken 非空时通过 Cf-Access-Jwt-Assertion 请求头注册 Zero Trust / Teams 设备
+func registerViaCloudflareAPI(deviceName, teamToken string) (confContent string, accountType string, summaryMsg string, err error) {
+	jwt := ""
+	if strings.TrimSpace(teamToken) != "" {
+		jwt = ExtractTeamJWT(teamToken)
+		if jwt == "" {
+			return "", "", "", fmt.Errorf("未识别到有效的 Cloudflare Access JWT（请粘贴完整的 com.cloudflare.warp:// 回调链接或以 eyJ 开头的 Token）")
+		}
+	}
+
 	privB64, pubB64, err := generateX25519KeyPair()
 	if err != nil {
-		return "", "", fmt.Errorf("生成 X25519 密钥对失败: %w", err)
+		return "", "", "", fmt.Errorf("生成 X25519 密钥对失败: %w", err)
 	}
 
 	reqBody := cfRegRequest{
@@ -114,7 +140,7 @@ func registerViaCloudflareAPI(deviceName string) (confContent string, summaryMsg
 	}
 	payload, err := json.Marshal(reqBody)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -122,31 +148,34 @@ func registerViaCloudflareAPI(deviceName string) (confContent string, summaryMsg
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cloudflareRegURL, bytes.NewReader(payload))
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	req.Header.Set("Content-Type", "application/json; charset=UTF-8")
 	req.Header.Set("User-Agent", "okhttp/3.12.1")
 	req.Header.Set("CF-Client-Version", cloudflareClientVersion)
+	if jwt != "" {
+		req.Header.Set("Cf-Access-Jwt-Assertion", jwt)
+	}
 
 	client := &http.Client{Timeout: 20 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", "", fmt.Errorf("请求 Cloudflare 注册接口失败: %w", err)
+		return "", "", "", fmt.Errorf("请求 Cloudflare 注册接口失败: %w", err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
 	if err != nil {
-		return "", "", fmt.Errorf("读取 Cloudflare 响应失败: %w", err)
+		return "", "", "", fmt.Errorf("读取 Cloudflare 响应失败: %w", err)
 	}
 
 	var parsed cfRegResponse
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return "", string(body), fmt.Errorf("解析 Cloudflare 注册响应失败 (HTTP %d): %w", resp.StatusCode, err)
+		return "", "", string(body), fmt.Errorf("解析 Cloudflare 注册响应失败 (HTTP %d): %w", resp.StatusCode, err)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 || parsed.ID == "" || parsed.Token == "" {
-		return "", string(body), fmt.Errorf("Cloudflare 注册失败 (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return "", "", string(body), fmt.Errorf("Cloudflare 注册失败 (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
 	peerPubKey := defaultWARPPeerPubKey
@@ -163,13 +192,25 @@ func registerViaCloudflareAPI(deviceName string) (confContent string, summaryMsg
 		}
 	}
 
-	conf := buildWarpConf(parsed.ID, privB64, parsed.Token, parsed.Account.AccountType, deviceName, peerPubKey, endpoint)
-	msg := fmt.Sprintf("注册成功（免费账户）\nDevice: %s\nType: %s\nEndpoint: %s\n已默认注释 AllowedIPs（非全局安全模式）",
+	fallbackType := "free"
+	planLabel := "免费账户"
+	if jwt != "" {
+		fallbackType = "team"
+		planLabel = "Zero Trust / Teams"
+	}
+	finalType := orDefault(parsed.Account.AccountType, fallbackType)
+	if jwt != "" && finalType == "free" {
+		finalType = "team"
+	}
+
+	conf := buildWarpConf(parsed.ID, privB64, parsed.Token, finalType, deviceName, peerPubKey, endpoint)
+	msg := fmt.Sprintf("注册成功（%s）\nDevice: %s\nType: %s\nEndpoint: %s\n已默认注释 AllowedIPs（非全局安全模式）",
+		planLabel,
 		parsed.ID,
-		orDefault(parsed.Account.AccountType, "free"),
+		finalType,
 		endpoint,
 	)
-	return conf, msg, nil
+	return conf, finalType, msg, nil
 }
 
 func orDefault(v, fallback string) string {

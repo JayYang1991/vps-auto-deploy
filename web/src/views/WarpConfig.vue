@@ -120,7 +120,7 @@
             <span class="step-title">注册账号 / 写入配置</span>
           </div>
           <p class="step-desc">
-            {{ status.config_exists && status.summary.has_account ? `已生成账户（${status.summary.device_id || '已配置'}）` : '一键注册生成安全 warp.conf 或手动粘贴。' }}
+            {{ status.config_exists && status.summary.has_account ? `${accountTypeLabel}（${status.summary.device_id || '已配置'}）` : '支持免费版匿名注册或 Zero Trust / Teams JWT 登录。' }}
           </p>
         </div>
 
@@ -152,34 +152,142 @@
       <p class="loading-text">正在读取 warp-go 状态与配置...</p>
     </div>
 
-    <!-- 首次注册卡片 -->
-    <div v-else-if="status.installed && (!status.config_exists || !status.summary.has_account)" class="card" style="margin-bottom: 1.5rem; border-color: rgba(56, 189, 248, 0.35);">
-      <div style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.6rem;">
-        <span style="font-size: 1.2rem;">✨</span>
-        <h3 style="font-size: 1.05rem; font-weight: 600; color: #f8fafc;">首次配置：注册 Cloudflare WARP 账号</h3>
+    <!-- 账号注册 / 切换卡片（未配置时默认展开，已配置时可点击「切换 / 重新注册账号」展开） -->
+    <div v-else-if="status.installed && (!status.config_exists || !status.summary.has_account || showRegisterPanel)" class="card" style="margin-bottom: 1.5rem; border-color: rgba(56, 189, 248, 0.35);">
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; margin-bottom: 0.85rem; flex-wrap: wrap;">
+        <div style="display: flex; align-items: center; gap: 0.5rem;">
+          <span style="font-size: 1.2rem;">✨</span>
+          <h3 style="font-size: 1.05rem; font-weight: 600; color: #f8fafc;">
+            {{ status.config_exists && status.summary.has_account ? '切换 / 重新注册 WARP 账号' : '首次配置：注册 Cloudflare WARP 账号' }}
+          </h3>
+        </div>
+        <button
+          v-if="status.config_exists && status.summary.has_account"
+          @click="showRegisterPanel = false"
+          class="btn btn-secondary"
+          style="font-size: 0.78rem; padding: 0.3rem 0.65rem;"
+        >
+          收起面板
+        </button>
       </div>
-      <p style="color: #94a3b8; font-size: 0.85rem; margin-bottom: 1rem; line-height: 1.55;">
-        系统将调用本机 <code style="color: #38bdf8;">warp-go --register</code> 自动申请免费设备凭据并写入
-        <code style="color: #38bdf8;">{{ status.config_path }}</code>。
-        为保护远程连接，注册完成后将<strong style="color: #34d399;">默认注释 AllowedIPs（非全局安全模式）</strong>，不会立即劫持 VPS 默认路由。
+
+      <!-- 账户类型切换 -->
+      <div style="display: inline-flex; background: #0f172a; padding: 0.25rem; border-radius: 0.5rem; border: 1px solid #334155; gap: 0.3rem; margin-bottom: 1rem; flex-wrap: wrap;">
+        <button
+          type="button"
+          @click="registerForm.mode = 'free'"
+          :class="['btn', registerForm.mode === 'free' ? 'btn-primary' : 'btn-secondary']"
+          style="font-size: 0.8rem; padding: 0.35rem 0.8rem; border: none;"
+        >
+          🆓 免费版（推荐 · 无需登录）
+        </button>
+        <button
+          type="button"
+          @click="registerForm.mode = 'team'"
+          :class="['btn', registerForm.mode === 'team' ? 'btn-primary' : 'btn-secondary']"
+          style="font-size: 0.8rem; padding: 0.35rem 0.8rem; border: none;"
+        >
+          🏢 Zero Trust / Teams 账户登录
+        </button>
+      </div>
+
+      <!-- 免费版说明 -->
+      <p v-if="registerForm.mode === 'free'" style="color: #94a3b8; font-size: 0.85rem; margin-bottom: 1rem; line-height: 1.55;">
+        直连 Cloudflare 免费注册接口自动申请设备凭据并写入
+        <code style="color: #38bdf8;">{{ status.config_path }}</code>（无需邮箱或账号登录）。
+        注册完成后将<strong style="color: #34d399;">默认注释 AllowedIPs（非全局安全模式）</strong>，不会立即劫持 VPS 默认路由。
       </p>
 
-      <div style="display: flex; gap: 0.75rem; align-items: flex-end; flex-wrap: wrap;">
-        <div style="flex: 1; min-width: 220px;">
-          <label style="display: block; font-size: 0.78rem; color: #94a3b8; margin-bottom: 0.35rem;">设备备注名（可选）</label>
-          <input
-            v-model="registerForm.device_name"
-            type="text"
-            placeholder="例如 vps-warp-node"
-            class="form-input"
-          />
+      <!-- Zero Trust / Teams Cloudflare 操作指引 -->
+      <div v-else style="margin-bottom: 1rem; background: #0f172a; border: 1px solid #1e293b; border-radius: 0.5rem; padding: 0.9rem 1rem;">
+        <div style="font-weight: 600; color: #38bdf8; font-size: 0.88rem; margin-bottom: 0.6rem;">
+          📘 Cloudflare Zero Trust 控制台操作步骤
         </div>
-        <button @click="registerAccount" class="btn btn-primary" :disabled="registering" style="height: 38px;">
-          {{ registering ? '正在注册中...' : '⚡ 一键注册并生成安全配置' }}
-        </button>
-        <button @click="openRawEditor" class="btn btn-secondary" style="height: 38px;">
-          📄 手动粘贴 warp.conf
-        </button>
+        <ol style="margin: 0; padding-left: 1.25rem; color: #cbd5e1; font-size: 0.8rem; line-height: 1.75;">
+          <li>
+            登录
+            <a href="https://one.dash.cloudflare.com/" target="_blank" rel="noopener noreferrer" style="color: #38bdf8; text-decoration: underline;">Cloudflare Zero Trust 控制台</a>，
+            在 <strong>Settings → General</strong> 查看你的 <strong>Team Name</strong>（即 <code style="color: #fbbf24;">&lt;team-name&gt;.cloudflareaccess.com</code> 的前缀）。
+          </li>
+          <li>
+            前往 <strong>Settings → WARP Client → Device enrollment permissions → Manage</strong>，添加允许你邮箱或域名的 <strong>Include</strong> 规则并保存。
+          </li>
+          <li>
+            在下方输入 <strong>Team Name</strong>，然后打开生成的认证地址完成邮箱验证码 / SSO 登录：
+            <div style="display: flex; gap: 0.5rem; align-items: center; margin: 0.45rem 0; flex-wrap: wrap;">
+              <input
+                v-model="registerForm.team_name"
+                type="text"
+                placeholder="输入你的 Team Name（如 myteam）"
+                class="form-input"
+                style="max-width: 240px; padding: 0.35rem 0.6rem; font-size: 0.8rem;"
+              />
+              <code style="color: #38bdf8; font-size: 0.78rem; background: #0b0f19; padding: 0.3rem 0.55rem; border-radius: 0.35rem; border: 1px solid #334155;">
+                {{ teamAuthURL }}
+              </code>
+              <button
+                type="button"
+                @click="copyToClipboard(teamAuthURL, 'Zero Trust 登录地址')"
+                class="btn btn-secondary"
+                style="font-size: 0.75rem; padding: 0.28rem 0.6rem;"
+              >
+                复制
+              </button>
+              <a
+                v-if="registerForm.team_name.trim()"
+                :href="teamAuthURL"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="btn btn-secondary"
+                style="font-size: 0.75rem; padding: 0.28rem 0.6rem;"
+              >
+                打开 ↗
+              </a>
+            </div>
+          </li>
+          <li>
+            登录成功后页面会触发 <code style="color: #fbbf24;">com.cloudflare.warp://.../auth?token=eyJ...</code> 回调：
+            在浏览器按 <code>F12</code> → <strong>Network</strong>（或右键「查看网页源代码」搜 <code>token=</code>），复制整段回调链接或 <code>eyJ...</code> 开头的 JWT。
+          </li>
+          <li style="color: #fde68a;">
+            JWT 通常仅在数分钟内有效，请立即粘贴到下方输入框并点击注册（面板不会明文保存该 JWT，仅用于兑换设备凭据）。
+          </li>
+        </ol>
+      </div>
+
+      <div style="display: flex; flex-direction: column; gap: 0.75rem;">
+        <div v-if="registerForm.mode === 'team'">
+          <label style="display: block; font-size: 0.78rem; color: #94a3b8; margin-bottom: 0.35rem;">
+            Teams JWT 或完整回调链接（支持直接粘贴 <code style="color: #38bdf8;">com.cloudflare.warp://...auth?token=eyJ...</code>）
+          </label>
+          <textarea
+            v-model="registerForm.team_token"
+            rows="3"
+            spellcheck="false"
+            autocomplete="off"
+            placeholder="粘贴 eyJ... 开头的 JWT 或完整的 com.cloudflare.warp://... 回调链接"
+            class="form-input"
+            style="font-family: monospace; font-size: 0.78rem; resize: vertical;"
+          ></textarea>
+        </div>
+
+        <div style="display: flex; gap: 0.75rem; align-items: flex-end; flex-wrap: wrap;">
+          <div style="flex: 1; min-width: 220px;">
+            <label style="display: block; font-size: 0.78rem; color: #94a3b8; margin-bottom: 0.35rem;">设备备注名（可选）</label>
+            <input
+              v-model="registerForm.device_name"
+              type="text"
+              placeholder="例如 vps-warp-node"
+              class="form-input"
+            />
+          </div>
+          <button @click="registerAccount" class="btn btn-primary" :disabled="registering" style="height: 38px;">
+            {{ registering ? '正在注册中...' : (registerForm.mode === 'team' ? '🏢 使用 Zero Trust 注册并生成配置' : '⚡ 一键注册并生成安全配置') }}
+          </button>
+          <button @click="openRawEditor" class="btn btn-secondary" style="height: 38px;">
+            📄 手动粘贴 warp.conf
+          </button>
+        </div>
       </div>
 
       <div v-if="registerHint" style="margin-top: 0.85rem; padding: 0.65rem 0.85rem; border-radius: 0.45rem; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.35); color: #fca5a5; font-size: 0.82rem;">
@@ -231,13 +339,18 @@
     <div v-if="!loading && status.config_exists" class="card" style="margin-bottom: 1.5rem;">
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; gap: 0.5rem;">
         <div>
-          <h3 style="font-size: 1.05rem; font-weight: 600; color: #f8fafc;">路由接管场景与基础参数</h3>
+          <div style="display: flex; align-items: center; gap: 0.5rem;">
+            <h3 style="font-size: 1.05rem; font-weight: 600; color: #f8fafc;">路由接管场景与基础参数</h3>
+            <span v-if="status.summary.account_type" :class="['badge', status.summary.account_type === 'team' ? 'badge-primary' : 'badge-secondary']" style="font-size: 0.7rem;">
+              {{ accountTypeLabel }}
+            </span>
+          </div>
           <p style="color: #64748b; font-size: 0.78rem; margin-top: 0.2rem; font-family: monospace;">
             配置路径: {{ status.config_path }}
           </p>
         </div>
-        <button v-if="status.installed" @click="registerAccount" class="btn btn-secondary" :disabled="registering" style="font-size: 0.78rem; padding: 0.35rem 0.7rem;">
-          {{ registering ? '注册中...' : '🔄 重新注册账号' }}
+        <button v-if="status.installed" @click="showRegisterPanel = !showRegisterPanel" class="btn btn-secondary" :disabled="registering" style="font-size: 0.78rem; padding: 0.35rem 0.7rem;">
+          🔄 切换 / 重新注册账号（支持 Zero Trust）
         </button>
       </div>
 
@@ -415,6 +528,7 @@ const checkingTrace = ref(false)
 const exporting = ref(false)
 const needsRestart = ref(false)
 const singboxExported = ref(false)
+const showRegisterPanel = ref(false)
 const registerOutput = ref('')
 const registerHint = ref('')
 
@@ -469,6 +583,7 @@ const status = reactive({
   tun_available: true,
   summary: {
     has_account: false,
+    account_type: '',
     device_id: '',
     endpoint: '',
     mtu: 1280,
@@ -478,7 +593,22 @@ const status = reactive({
 })
 
 const registerForm = reactive({
+  mode: 'free' as 'free' | 'team',
+  team_name: '',
+  team_token: '',
   device_name: '',
+})
+
+const teamAuthURL = computed(() => {
+  const name = registerForm.team_name.trim().replace(/\.cloudflareaccess\.com.*$/i, '')
+  return `https://${name || '<team-name>'}.cloudflareaccess.com/warp`
+})
+
+const accountTypeLabel = computed(() => {
+  const t = (status.summary.account_type || '').toLowerCase()
+  if (t === 'team') return 'Zero Trust (Team)'
+  if (t === 'plus') return 'WARP+'
+  return '免费版 (Free)'
 })
 
 const configForm = reactive({
@@ -528,11 +658,16 @@ async function loadStatus() {
 }
 
 async function registerAccount() {
+  if (registerForm.mode === 'team' && !registerForm.team_token.trim()) {
+    toast.warning('请先粘贴 Cloudflare Zero Trust JWT 或完整回调链接')
+    return
+  }
+
   if (status.config_exists && status.summary.has_account) {
     const ok = await showConfirm({
-      title: '确认重新注册 WARP 账号？',
+      title: '确认覆盖现有 WARP 账号？',
       message: '重新注册会先将原配置备份至 warp.conf.bak，然后覆盖当前设备凭据。是否继续？',
-      confirmText: '确认重新注册',
+      confirmText: '确认注册并覆盖',
       danger: true,
     })
     if (!ok) return
@@ -542,8 +677,18 @@ async function registerAccount() {
   registerOutput.value = ''
   registerHint.value = ''
   try {
-    const res = await api.post('/warp/register', { device_name: registerForm.device_name })
+    const payload: Record<string, string> = {
+      device_name: registerForm.device_name,
+    }
+    if (registerForm.mode === 'team') {
+      payload.team_token = registerForm.team_token.trim()
+    }
+    const res = await api.post('/warp/register', payload)
     registerOutput.value = res.data.output || ''
+    if (registerForm.mode === 'team') {
+      registerForm.team_token = ''
+    }
+    showRegisterPanel.value = false
     toast.success(res.data.message || 'WARP 账号注册成功')
     await loadStatus()
   } catch (err: any) {

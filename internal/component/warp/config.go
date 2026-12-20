@@ -18,12 +18,13 @@ import (
 
 // ConfigSummary warp.conf 脱敏摘要信息
 type ConfigSummary struct {
-	HasAccount bool   `json:"has_account"`
-	DeviceID   string `json:"device_id,omitempty"`
-	Endpoint   string `json:"endpoint"`
-	MTU        int    `json:"mtu"`
-	AllowedIPs string `json:"allowed_ips"`
-	Mode       string `json:"mode"` // "unconfigured" | "non_global" | "global" | "ipv4_only" | "ipv6_only" | "custom"
+	HasAccount  bool   `json:"has_account"`
+	AccountType string `json:"account_type,omitempty"`
+	DeviceID    string `json:"device_id,omitempty"`
+	Endpoint    string `json:"endpoint"`
+	MTU         int    `json:"mtu"`
+	AllowedIPs  string `json:"allowed_ips"`
+	Mode        string `json:"mode"` // "unconfigured" | "non_global" | "global" | "ipv4_only" | "ipv6_only" | "custom"
 }
 
 // ReadConfig 读取 warp.conf 原始内容
@@ -119,6 +120,8 @@ func ValidateConfig(content string) error {
 func HumanizeWarpError(raw string) string {
 	lower := strings.ToLower(raw)
 	switch {
+	case strings.Contains(lower, "401") || strings.Contains(lower, "403") || strings.Contains(lower, "jwt") || strings.Contains(lower, "unauthorized"):
+		return "Zero Trust JWT 校验未通过或已过期，请重新打开 https://<team-name>.cloudflareaccess.com/warp 登录获取最新 Token 后立即重试。"
 	case strings.Contains(lower, "1070") || strings.Contains(lower, "referral code"):
 		return "Cloudflare 已于 2024-11 下线推荐码接口（code 1070）。面板已切换为直连 Cloudflare 免费注册接口，请升级至最新面板版本后重试。"
 	case strings.Contains(lower, "429") || strings.Contains(lower, "too many requests") || strings.Contains(lower, "rate limit"):
@@ -354,6 +357,8 @@ func ParseConfigSummary(content string) ConfigSummary {
 			switch key {
 			case "device":
 				summary.DeviceID = val
+			case "type":
+				summary.AccountType = strings.ToLower(val)
 			case "privatekey":
 				if val != "" {
 					hasPrivateKey = true
@@ -505,10 +510,10 @@ func UpdateConfigOptions(content, endpoint string, mtu int, allowedIPs string) s
 	return strings.TrimSpace(strings.Join(out, "\n")) + "\n"
 }
 
-// RegisterAccount 直接调用 Cloudflare 官方免费注册接口生成 warp.conf，默认注释 AllowedIPs 保持安全非全局模式
-// （规避旧版 warp-go --register 携带废弃 referrer 字段触发 code 1070 报错的问题）
-func RegisterAccount(deviceName string) (string, error) {
-	confContent, summaryMsg, err := registerViaCloudflareAPI(deviceName)
+// RegisterAccount 直接调用 Cloudflare 官方注册接口生成 warp.conf，默认注释 AllowedIPs 保持安全非全局模式
+// teamToken 非空时按 Zero Trust / Teams 设备注册，为空时按免费版注册
+func RegisterAccount(deviceName, teamToken string) (string, error) {
+	confContent, _, summaryMsg, err := registerViaCloudflareAPI(deviceName, teamToken)
 	if err != nil {
 		return summaryMsg, err
 	}

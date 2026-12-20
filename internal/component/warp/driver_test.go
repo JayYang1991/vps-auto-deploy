@@ -197,7 +197,19 @@ PublicKey = xyz
 		t.Fatalf("generated warp.conf failed validation: %v\n%s", err, conf)
 	}
 	summary := ParseConfigSummary(conf)
-	if !summary.HasAccount || summary.DeviceID != "dev-uuid" || summary.Mode != "non_global" {
+	if !summary.HasAccount || summary.DeviceID != "dev-uuid" || summary.AccountType != "free" || summary.Mode != "non_global" {
 		t.Fatalf("unexpected summary for generated warp.conf: %+v", summary)
+	}
+
+	sampleJWT := "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig_abc-123"
+	if got := ExtractTeamJWT("com.cloudflare.warp://myteam.cloudflareaccess.com/auth?token=" + sampleJWT); got != sampleJWT {
+		t.Fatalf("expected extracted JWT %q, got %q", sampleJWT, got)
+	}
+	if got := ExtractTeamJWT("not-a-jwt"); got != "" {
+		t.Fatalf("expected empty JWT for invalid input, got %q", got)
+	}
+	teamConf := buildWarpConf("team-dev", priv, "tok-team", "team", "vps", "", "")
+	if s := ParseConfigSummary(teamConf); s.AccountType != "team" {
+		t.Fatalf("expected account_type team, got %q", s.AccountType)
 	}
 }
