@@ -6,7 +6,9 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"vps-auto-deploy/internal/component/singbox"
 	"vps-auto-deploy/internal/component/warp"
+	"vps-auto-deploy/internal/configgen"
 	"vps-auto-deploy/internal/model"
 )
 
@@ -221,16 +223,29 @@ func ExportWarpToSingboxOutbound(c *gin.Context) {
 		return
 	}
 
-	msg := "已导出并创建 Sing-box 出站规则: " + exported.Tag
+	msg := "已导出并创建 Sing-box WireGuard endpoint: " + exported.Tag
 	if updated {
-		msg = "已更新现有 Sing-box 出站规则: " + exported.Tag
+		msg = "已更新现有 Sing-box WireGuard endpoint: " + exported.Tag
 	}
+
+	applied := false
+	applyErrMsg := ""
+	if err := configgen.ApplyAndReload(singbox.GetConfigPath()); err != nil {
+		applyErrMsg = err.Error()
+		msg += "（已写入面板数据库，但自动应用到磁盘失败：" + applyErrMsg + "）"
+	} else {
+		applied = true
+		msg += "，并已写入磁盘配置且重载 sing-box"
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"message":     msg,
 		"tag":         exported.Tag,
 		"server":      exported.Server,
 		"server_port": exported.ServerPort,
 		"updated":     updated,
+		"applied":     applied,
+		"apply_error": applyErrMsg,
 	})
 }
 
