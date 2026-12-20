@@ -107,6 +107,15 @@
       </div>
     </div>
 
+    <!-- Cloudflare WARP (warp-go) 引导与首次配置区 -->
+    <div v-show="activeComponent === 'warp'" class="component-workspace">
+      <div class="tab-content-area" :key="subKey">
+        <keep-alive>
+          <WarpConfig />
+        </keep-alive>
+      </div>
+    </div>
+
     <!-- Sing-box 服务端完整配置透视弹窗 -->
     <div v-if="configViewer.show" class="modal-overlay">
       <div class="modal-content" style="max-width: 840px; max-height: 88vh; display: flex; flex-direction: column;">
@@ -209,6 +218,7 @@ import Outbounds from './Outbounds.vue'
 import Routes from './Routes.vue'
 import Tunnels from './Tunnels.vue'
 import Subscriptions from './Subscriptions.vue'
+import WarpConfig from './WarpConfig.vue'
 import api from '../api'
 import { useToast, copyToClipboard } from '../composables/useToast'
 import { useConfirm } from '../composables/useConfirm'
@@ -236,6 +246,12 @@ const componentTabs = [
     title: '订阅与规则分发',
     subLabel: '多协议与规则模板',
     icon: '👥',
+  },
+  {
+    key: 'warp',
+    title: 'Cloudflare WARP',
+    subLabel: 'warp-go 引导与配置',
+    icon: '🌀',
   },
 ]
 

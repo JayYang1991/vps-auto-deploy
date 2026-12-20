@@ -220,13 +220,22 @@
           >
             后台安装中...
           </button>
-          <button
-            v-else
-            @click="closeInstallModal"
-            class="btn btn-primary"
-          >
-            完成并刷新
-          </button>
+          <template v-else>
+            <button
+              @click="closeInstallModal"
+              class="btn btn-secondary"
+            >
+              完成并刷新
+            </button>
+            <router-link
+              v-if="installModal.status === 'success' && getConfigRoute(installModal.name)"
+              :to="getConfigRoute(installModal.name)"
+              @click="closeInstallModal"
+              class="btn btn-primary"
+            >
+              🛠️ 去完成首次配置 →
+            </router-link>
+          </template>
         </div>
       </div>
     </div>
@@ -333,6 +342,7 @@ const categories = [
   { key: 'proxy', label: '代理核心' },
   { key: 'tunnel', label: '隧道穿透' },
   { key: 'converter', label: '订阅与规则' },
+  { key: 'network', label: '网络工具' },
 ]
 const activeCategory = ref('all')
 const checkingUpdates = ref(false)
@@ -613,6 +623,7 @@ function getConfigRoute(name: string) {
   if (name === 'sing-box') return '/services?tab=singbox&sub=inbounds'
   if (name === 'cloudflared') return '/services?tab=cloudflared'
   if (name === 'subconverter') return '/services?tab=subscriptions&sub=subconverter'
+  if (name === 'warp-go') return '/services?tab=warp'
   return ''
 }
 

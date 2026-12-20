@@ -1,0 +1,280 @@
+package handler
+
+import (
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"vps-auto-deploy/internal/component/warp"
+	"vps-auto-deploy/internal/model"
+)
+
+type WarpRegisterRequest struct {
+	DeviceName string `json:"device_name"`
+}
+
+type WarpSaveConfigRequest struct {
+	Content    string `json:"content"`
+	Mode       string `json:"mode"` // "non_global" | "global" | "ipv4_only" | "ipv6_only" | "custom"
+	Endpoint   string `json:"endpoint"`
+	MTU        int    `json:"mtu"`
+	AllowedIPs string `json:"allowed_ips"`
+}
+
+type WarpActionRequest struct {
+	Action string `json:"action" binding:"required"` // "start" | "stop" | "restart"
+}
+
+type WarpExportOutboundRequest struct {
+	Tag string `json:"tag"`
+}
+
+// GetWarpStatus 获取 warp-go 安装、运行状态、TUN 设备可用性与脱敏配置摘要
+func GetWarpStatus(c *gin.Context) {
+	drv := warp.NewDriver()
+	status, _ := drv.Status()
+	content, exists, err := warp.ReadConfig()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "读取 warp.conf 失败: " + err.Error()})
+		return
+	}
+
+	summary := warp.ParseConfigSummary(content)
+	c.JSON(http.StatusOK, gin.H{
+		"name":              status.Name,
+		"display_name":      status.DisplayName,
+		"installed":         status.Installed,
+		"installed_version": status.InstalledVersion,
+		"active":            status.Active,
+		"running_status":    status.RunningStatus,
+		"config_path":       warp.GetConfigPath(),
+		"config_exists":     exists,
+		"binary_path":       warp.GetBinaryPath(),
+		"tun_available":     warp.HasTUNDevice(),
+		"summary":           summary,
+	})
+}
+
+// GetWarpConfig 获取原始 warp.conf 内容（用于高级编辑器）
+func GetWarpConfig(c *gin.Context) {
+	content, exists, err := warp.ReadConfig()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "读取配置失败: " + err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"config_path": warp.GetConfigPath(),
+		"exists":      exists,
+		"content":     content,
+		"summary":     warp.ParseConfigSummary(content),
+	})
+}
+
+// SaveWarpConfig 保存快捷参数或原始 warp.conf 内容（自动校验关键段并备份 .bak）
+func SaveWarpConfig(c *gin.Context) {
+	var req WarpSaveConfigRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数无效: " + err.Error()})
+		return
+	}
+
+	var nextContent string
+	if strings.TrimSpace(req.Content) != "" {
+		if len(req.Content) > 256*1024 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "配置文件体积超出限制 (256KB)"})
+			return
+		}
+		if err := warp.ValidateConfig(req.Content); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "配置校验未通过: " + err.Error()})
+			return
+		}
+		nextContent = strings.TrimSpace(req.Content) + "\n"
+	} else {
+		existing, exists, err := warp.ReadConfig()
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "读取现有配置失败: " + err.Error()})
+			return
+		}
+		if !exists {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "尚未存在 warp.conf，请先执行「一键注册 WARP 账号」或直接粘贴完整配置"})
+			return
+		}
+
+		mtu := req.MTU
+		if mtu != 0 && (mtu < 1280 || mtu > 1500) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "MTU 必须介于 1280 ~ 1500 之间"})
+			return
+		}
+		if mtu == 0 {
+			mtu = 1280
+		}
+
+		allowedIPs := ""
+		switch strings.ToLower(strings.TrimSpace(req.Mode)) {
+		case "", "non_global":
+			allowedIPs = ""
+		case "global":
+			allowedIPs = "0.0.0.0/0, ::/0"
+		case "ipv4_only":
+			allowedIPs = "0.0.0.0/0"
+		case "ipv6_only":
+			allowedIPs = "::/0"
+		case "custom":
+			allowedIPs = strings.TrimSpace(req.AllowedIPs)
+		default:
+			c.JSON(http.StatusBadRequest, gin.H{"error": "不支持的路由模式"})
+			return
+		}
+
+		endpoint := strings.TrimSpace(req.Endpoint)
+		nextContent = warp.UpdateConfigOptions(existing, endpoint, mtu, allowedIPs)
+	}
+
+	if err := warp.SaveConfig(nextContent); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存 warp.conf 失败: " + err.Error()})
+		return
+	}
+
+	drv := warp.NewDriver()
+	status, _ := drv.Status()
+	c.JSON(http.StatusOK, gin.H{
+		"message":       "warp.conf 已保存（原配置已备份为 warp.conf.bak）",
+		"config_path":   warp.GetConfigPath(),
+		"needs_restart": status.Active,
+		"summary":       warp.ParseConfigSummary(nextContent),
+	})
+}
+
+// RegisterWarpAccount 首次一键注册 Cloudflare WARP 账号并生成安全默认配置
+func RegisterWarpAccount(c *gin.Context) {
+	var req WarpRegisterRequest
+	_ = c.ShouldBindJSON(&req)
+
+	output, err := warp.RegisterAccount(req.DeviceName)
+	if err != nil {
+		hint := warp.HumanizeWarpError(err.Error() + " " + output)
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error":       err.Error(),
+			"human_error": hint,
+			"output":      output,
+		})
+		return
+	}
+
+	content, exists, _ := warp.ReadConfig()
+	c.JSON(http.StatusOK, gin.H{
+		"message":       "WARP 账号注册成功，已默认置为安全非全局模式",
+		"config_path":   warp.GetConfigPath(),
+		"config_exists": exists,
+		"output":        strings.TrimSpace(output),
+		"summary":       warp.ParseConfigSummary(content),
+	})
+}
+
+// CheckWarpTrace 检测当前 VPS 出口是否已通过 Cloudflare WARP
+func CheckWarpTrace(c *gin.Context) {
+	res, err := warp.CheckTrace()
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, res)
+}
+
+// ExportWarpToSingboxOutbound 从 warp-go 导出 WireGuard 出站并写入 Sing-box outbounds 表
+func ExportWarpToSingboxOutbound(c *gin.Context) {
+	var req WarpExportOutboundRequest
+	_ = c.ShouldBindJSON(&req)
+	tag := strings.TrimSpace(req.Tag)
+	if tag == "" {
+		tag = "warp-out"
+	}
+
+	exported, err := warp.ExportSingboxOutbound(tag)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error":       err.Error(),
+			"human_error": warp.HumanizeWarpError(err.Error()),
+		})
+		return
+	}
+
+	now := time.Now()
+	var existingID int64
+	err = model.DB.QueryRow("SELECT id FROM outbounds WHERE tag = ?", exported.Tag).Scan(&existingID)
+	updated := false
+	if err == nil && existingID > 0 {
+		_, err = model.DB.Exec(
+			"UPDATE outbounds SET type = 'wireguard', server = ?, server_port = ?, spec_json = ?, enabled = 1, updated_at = ? WHERE id = ?",
+			exported.Server, exported.ServerPort, exported.RawJSON, now, existingID,
+		)
+		updated = true
+	} else {
+		_, err = model.DB.Exec(
+			"INSERT INTO outbounds (tag, type, server, server_port, spec_json, priority, enabled, is_system, created_at, updated_at) VALUES (?, 'wireguard', ?, ?, ?, 20, 1, 0, ?, ?)",
+			exported.Tag, exported.Server, exported.ServerPort, exported.RawJSON, now, now,
+		)
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "写入 Sing-box 出站数据库失败: " + err.Error()})
+		return
+	}
+
+	msg := "已导出并创建 Sing-box 出站规则: " + exported.Tag
+	if updated {
+		msg = "已更新现有 Sing-box 出站规则: " + exported.Tag
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"message":     msg,
+		"tag":         exported.Tag,
+		"server":      exported.Server,
+		"server_port": exported.ServerPort,
+		"updated":     updated,
+	})
+}
+
+// ActionWarpService 启停或重启 warp-go 服务
+func ActionWarpService(c *gin.Context) {
+	var req WarpActionRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	drv := warp.NewDriver()
+	var err error
+	switch req.Action {
+	case "start":
+		if _, exists, _ := warp.ReadConfig(); !exists {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "尚未生成 warp.conf，请先完成首次注册或配置"})
+			return
+		}
+		err = drv.Start()
+	case "stop":
+		err = drv.Stop()
+	case "restart":
+		if _, exists, _ := warp.ReadConfig(); !exists {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "尚未生成 warp.conf，请先完成首次注册或配置"})
+			return
+		}
+		err = drv.Restart()
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "不支持的操作: " + req.Action})
+		return
+	}
+
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error":       "执行失败: " + err.Error(),
+			"human_error": warp.HumanizeWarpError(err.Error()),
+		})
+		return
+	}
+
+	status, _ := drv.Status()
+	c.JSON(http.StatusOK, gin.H{
+		"message": "指令已下发",
+		"status":  status,
+	})
+}

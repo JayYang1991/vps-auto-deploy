@@ -136,6 +136,15 @@ func SetupRouter(webFS fs.FS) *gin.Engine {
 			api.POST("/tunnels", handler.CreateTunnel)
 			api.DELETE("/tunnels/:id", handler.DeleteTunnel)
 
+			// Cloudflare WARP (warp-go) 首次配置与管理
+			api.GET("/warp/status", handler.GetWarpStatus)
+			api.GET("/warp/config", handler.GetWarpConfig)
+			api.POST("/warp/config", handler.SaveWarpConfig)
+			api.POST("/warp/register", handler.RegisterWarpAccount)
+			api.POST("/warp/check", handler.CheckWarpTrace)
+			api.POST("/warp/export-singbox-outbound", handler.ExportWarpToSingboxOutbound)
+			api.POST("/warp/action", handler.ActionWarpService)
+
 			// 成员与订阅
 			api.GET("/members", handler.ListMembers)
 			api.POST("/members", handler.CreateMember)

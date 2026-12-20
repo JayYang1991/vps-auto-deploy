@@ -22,6 +22,7 @@ import (
 	"vps-auto-deploy/internal/component/cloudflared"
 	"vps-auto-deploy/internal/component/singbox"
 	"vps-auto-deploy/internal/component/subconverter"
+	"vps-auto-deploy/internal/component/warp"
 	"vps-auto-deploy/internal/configgen"
 	"vps-auto-deploy/internal/model"
 	"vps-auto-deploy/internal/node"
@@ -53,6 +54,7 @@ func init() {
 	component.Register(singbox.NewDriver())
 	component.Register(cloudflared.NewDriver())
 	component.Register(subconverter.NewDriver())
+	component.Register(warp.NewDriver())
 }
 
 func main() {
