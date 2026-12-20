@@ -258,26 +258,7 @@ func (d *Driver) InstallOrUpgrade(version string, logFn func(string)) error {
 
 	confPath := GetConfigPath()
 	logFn("配置并更新 Systemd 服务单元...")
-	unitContent := fmt.Sprintf(`[Unit]
-Description=Cloudflare WARP (warp-go) Client
-Documentation=https://gitlab.com/ProjectWARP/warp-go
-After=network.target network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-WorkingDirectory=%s
-ExecStart=%s --foreground --config %s
-Restart=on-failure
-RestartSec=5s
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
-AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
-
-[Install]
-WantedBy=multi-user.target
-`, compDir, binPath, confPath)
-
-	if err := component.WriteServiceUnit(UnitName, unitContent); err != nil {
+	if err := writeWarpServiceUnit(binPath, confPath); err != nil {
 		logFn(fmt.Sprintf("[WARN] 写入服务单元失败: %v", err))
 	}
 	_ = d.systemd.Enable()
@@ -359,6 +340,43 @@ func (d *Driver) Status() (component.ServiceStatus, error) {
 	}, nil
 }
 
+func writeWarpServiceUnit(binPath, confPath string) error {
+	compDir := filepath.Dir(confPath)
+	unitContent := fmt.Sprintf(`[Unit]
+Description=Cloudflare WARP (warp-go) Client
+Documentation=https://gitlab.com/ProjectWARP/warp-go
+After=network.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%s
+ExecStart=%s --config %s
+Restart=on-failure
+RestartSec=5s
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
+
+[Install]
+WantedBy=multi-user.target
+`, compDir, binPath, confPath)
+	return component.WriteServiceUnit(UnitName, unitContent)
+}
+
+func healLegacyForegroundFlag() {
+	unitPath := filepath.Join("/etc/systemd/system", UnitName)
+	/* #nosec G304 - managed systemd unit file */
+	data, err := os.ReadFile(unitPath)
+	if err != nil {
+		return
+	}
+	if strings.Contains(string(data), "--foreground") {
+		if bin := GetBinaryPath(); bin != "" {
+			_ = writeWarpServiceUnit(bin, GetConfigPath())
+		}
+	}
+}
+
 func (d *Driver) preflightStartCheck() error {
 	content, exists, err := ReadConfig()
 	if err != nil {
@@ -373,6 +391,8 @@ func (d *Driver) preflightStartCheck() error {
 	if !HasTUNDevice() {
 		return fmt.Errorf("当前宿主机缺少 /dev/net/tun 设备（常见于 OpenVZ/LXC 容器），请前往「配置中心 → Cloudflare WARP」使用「一键导入为 Sing-box 出站」")
 	}
+	// 自动修复旧版本写入的无效 --foreground 启动参数
+	healLegacyForegroundFlag()
 	return nil
 }
 

@@ -246,11 +246,11 @@
             </div>
           </li>
           <li>
-            登录成功后页面会触发 <code style="color: #fbbf24;">com.cloudflare.warp://.../auth?token=eyJ...</code> 回调：
-            在浏览器按 <code>F12</code> → <strong>Network</strong>（或右键「查看网页源代码」搜 <code>token=</code>），复制整段回调链接或 <code>eyJ...</code> 开头的 JWT。
+            登录成功后会看到 <strong>Open Cloudflare One Client</strong> 按钮（弹出打开客户端提示时点「取消」）：
+            右键该按钮 → <strong>检查（Inspect）</strong>，复制整段 <code style="color: #fbbf24;">&lt;button id="redirect-button" ...&gt;</code> 或其 <code>data-url</code> 属性（面板会自动提取其中的 <code>eyJ...</code> JWT）。
           </li>
           <li style="color: #fde68a;">
-            JWT 通常仅在数分钟内有效，请立即粘贴到下方输入框并点击注册（面板不会明文保存该 JWT，仅用于兑换设备凭据）。
+            JWT 有效期仅约 <strong>60 秒</strong>（若按钮变为 <code>Authentication Expired</code> 请刷新页面重拿），获取后请立即粘贴并点击注册（面板不会明文保存该 JWT，仅用于兑换设备凭据）。
           </li>
         </ol>
       </div>
