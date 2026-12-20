@@ -6,13 +6,17 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"golang.org/x/net/proxy"
 	"vps-auto-deploy/internal/pkg/executil"
 )
 
@@ -139,6 +143,8 @@ func HumanizeWarpError(raw string) string {
 	}
 }
 
+var validIfaceRegex = regexp.MustCompile(`^[A-Za-z0-9._-]{1,16}$`)
+
 // TraceResult Cloudflare cdn-cgi/trace 检测结果
 type TraceResult struct {
 	IP     string `json:"ip"`
@@ -146,6 +152,8 @@ type TraceResult struct {
 	Colo   string `json:"colo"`
 	Warp   string `json:"warp"` // "on" | "plus" | "off" | "unknown"
 	Active bool   `json:"active"`
+	Mode   string `json:"mode,omitempty"`
+	Target string `json:"target,omitempty"`
 }
 
 // ParseTrace 解析 Cloudflare /cdn-cgi/trace 文本响应
@@ -175,16 +183,118 @@ func ParseTrace(body string) TraceResult {
 	return res
 }
 
-// CheckTrace 检测本机当前出口是否已走 Cloudflare WARP
-func CheckTrace() (TraceResult, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+// isLoopbackHost 限制代理探测仅允许访问本机回环地址，防止 SSRF 探测内网/云元数据
+func isLoopbackHost(host string) bool {
+	h := strings.TrimSpace(strings.ToLower(host))
+	if h == "localhost" || h == "127.0.0.1" || h == "::1" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
+// CheckTraceWithOptions 支持三种探测模式：
+// - "direct" (默认): 本机默认出口直连
+// - "proxy": 通过本地回环 SOCKS5/HTTP 代理探测（如 socks5://127.0.0.1:40000）
+// - "interface": 通过指定虚拟网卡探测（如 WARP）
+func CheckTraceWithOptions(mode, proxyRaw, iface string) (TraceResult, error) {
+	cleanMode := strings.ToLower(strings.TrimSpace(mode))
+	if cleanMode == "" {
+		cleanMode = "direct"
+	}
+
+	const traceURL = "https://www.cloudflare.com/cdn-cgi/trace"
+
+	switch cleanMode {
+	case "auto":
+		env := DetectWARPEnv()
+		switch env.RecommendedProbeMode {
+		case "interface":
+			return CheckTraceWithOptions("interface", "", "WARP")
+		case "proxy":
+			return CheckTraceWithOptions("proxy", env.DetectedProxyURL, "")
+		default:
+			return CheckTraceWithOptions("direct", "", "")
+		}
+
+	case "direct":
+		res, err := checkTraceHTTP(&http.Client{Timeout: 8 * time.Second}, traceURL)
+		res.Mode = "direct"
+		return res, err
+
+	case "proxy":
+		raw := strings.TrimSpace(proxyRaw)
+		if raw == "" {
+			raw = "socks5://127.0.0.1:40000"
+		}
+		if !strings.Contains(raw, "://") {
+			raw = "socks5://" + raw
+		}
+		u, err := url.Parse(raw)
+		if err != nil {
+			return TraceResult{}, fmt.Errorf("代理地址格式无效: %w", err)
+		}
+		scheme := strings.ToLower(u.Scheme)
+		if scheme != "socks5" && scheme != "socks5h" && scheme != "http" && scheme != "https" {
+			return TraceResult{}, fmt.Errorf("仅支持 socks5 / socks5h / http / https 代理协议")
+		}
+		if !isLoopbackHost(u.Hostname()) {
+			return TraceResult{}, fmt.Errorf("安全限制：仅允许探测本机回环代理地址（127.0.0.1 / localhost / ::1）")
+		}
+
+		transport := &http.Transport{}
+		if scheme == "http" || scheme == "https" {
+			transport.Proxy = http.ProxyURL(u)
+		} else {
+			dialer, err := proxy.SOCKS5("tcp", u.Host, nil, &net.Dialer{Timeout: 6 * time.Second})
+			if err != nil {
+				return TraceResult{}, fmt.Errorf("初始化 SOCKS5 代理拨号器失败: %w", err)
+			}
+			transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				if cd, ok := dialer.(proxy.ContextDialer); ok {
+					return cd.DialContext(ctx, network, addr)
+				}
+				return dialer.Dial(network, addr)
+			}
+		}
+
+		res, err := checkTraceHTTP(&http.Client{Timeout: 10 * time.Second, Transport: transport}, traceURL)
+		res.Mode = "proxy"
+		res.Target = u.String()
+		return res, err
+
+	case "interface":
+		cleanIface := strings.TrimSpace(iface)
+		if cleanIface == "" {
+			cleanIface = "WARP"
+		}
+		if !validIfaceRegex.MatchString(cleanIface) {
+			return TraceResult{}, fmt.Errorf("非法网卡名称: %s", cleanIface)
+		}
+		out, err := executil.RunCommand(10*time.Second, "curl", "--interface", cleanIface, "-s", "--max-time", "8", traceURL)
+		if err != nil {
+			return TraceResult{}, fmt.Errorf("通过网卡 %s 检测失败: %w (%s)", cleanIface, err, strings.TrimSpace(out))
+		}
+		res := ParseTrace(out)
+		res.Mode = "interface"
+		res.Target = cleanIface
+		return res, nil
+
+	default:
+		return TraceResult{}, fmt.Errorf("不支持的探测模式: %s", cleanMode)
+	}
+}
+
+func checkTraceHTTP(client *http.Client, targetURL string) (TraceResult, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.cloudflare.com/cdn-cgi/trace", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return TraceResult{}, err
 	}
-	client := &http.Client{Timeout: 8 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		return TraceResult{}, fmt.Errorf("检测出口状态失败: %w", err)
@@ -196,6 +306,133 @@ func CheckTrace() (TraceResult, error) {
 		return TraceResult{}, err
 	}
 	return ParseTrace(string(body)), nil
+}
+
+// CheckTrace 检测本机当前出口是否已走 Cloudflare WARP
+func CheckTrace() (TraceResult, error) {
+	return CheckTraceWithOptions("direct", "", "")
+}
+
+// DetectedEnv 描述当前宿主机已探测到的 WARP 运行环境
+type DetectedEnv struct {
+	HasWarpInterface     bool   `json:"has_warp_interface"`
+	DetectedProxyURL     string `json:"detected_proxy_url,omitempty"`
+	DetectedProxySource  string `json:"detected_proxy_source,omitempty"`
+	RecommendedProbeMode string `json:"recommended_probe_mode"` // "interface" | "proxy" | "direct"
+}
+
+var warpCliProxyPortRegex = regexp.MustCompile(`(?i)(?:proxy\s*port|local\s*proxy)[^0-9]*(\d{2,5})`)
+
+func parseWarpCliProxyPort(output string) int {
+	m := warpCliProxyPortRegex.FindStringSubmatch(output)
+	if len(m) < 2 {
+		return 0
+	}
+	port, err := strconv.Atoi(m[1])
+	if err != nil || port < 1 || port > 65535 {
+		return 0
+	}
+	return port
+}
+
+func isLocalPortOpen(port int) bool {
+	conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 150*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+// DetectWARPEnv 自动探测本机是否已启用 WARP 网卡或本地 WARP 代理端口
+func DetectWARPEnv() DetectedEnv {
+	env := DetectedEnv{
+		RecommendedProbeMode: "direct",
+	}
+
+	if iface, err := net.InterfaceByName("WARP"); err == nil && iface != nil && iface.Flags&net.FlagUp != 0 {
+		env.HasWarpInterface = true
+	}
+
+	// 1. 优先尝试读取官方 warp-cli 设置中的代理端口
+	if out, err := executil.RunCommand(2*time.Second, "warp-cli", "settings"); err == nil && out != "" {
+		if port := parseWarpCliProxyPort(out); port > 0 && isLocalPortOpen(port) {
+			env.DetectedProxyURL = fmt.Sprintf("socks5://127.0.0.1:%d", port)
+			env.DetectedProxySource = "warp-cli"
+		}
+	}
+
+	// 2. 回退探测常见本地 WARP 代理端口（官方默认 40000）
+	if env.DetectedProxyURL == "" {
+		for _, port := range []int{40000, 40001} {
+			if isLocalPortOpen(port) {
+				env.DetectedProxyURL = fmt.Sprintf("socks5://127.0.0.1:%d", port)
+				env.DetectedProxySource = "port-scan"
+				break
+			}
+		}
+	}
+
+	if env.HasWarpInterface {
+		env.RecommendedProbeMode = "interface"
+	} else if env.DetectedProxyURL != "" {
+		env.RecommendedProbeMode = "proxy"
+	}
+	return env
+}
+
+// ParseLoopbackProxy 解析并校验本机回环代理地址（用于 SOCKS5 出站导入与探测）
+func ParseLoopbackProxy(raw string) (*url.URL, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		trimmed = "socks5://127.0.0.1:40000"
+	}
+	if !strings.Contains(trimmed, "://") {
+		trimmed = "socks5://" + trimmed
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("代理地址格式无效: %w", err)
+	}
+	if !isLoopbackHost(u.Hostname()) {
+		return nil, fmt.Errorf("安全限制：仅允许使用本机回环代理地址（127.0.0.1 / localhost / ::1）")
+	}
+	if u.Port() == "" {
+		return nil, fmt.Errorf("代理地址缺少端口号")
+	}
+	return u, nil
+}
+
+// ReadServiceDiagnostics 读取 warp-go.service 的 systemctl status 与最近 journalctl 日志（作为 SSE 之外的兜底排查）
+func ReadServiceDiagnostics() string {
+	var sb strings.Builder
+	statusArgs := []string{"status", UnitName, "--no-pager", "-l"}
+	if os.Geteuid() != 0 {
+		statusArgs = append([]string{"--user"}, statusArgs...)
+	}
+	if out, err := executil.RunCommand(5*time.Second, "systemctl", statusArgs...); out != "" || err != nil {
+		sb.WriteString("=== systemctl status warp-go.service ===\n")
+		if strings.TrimSpace(out) != "" {
+			sb.WriteString(strings.TrimSpace(out))
+		} else if err != nil {
+			sb.WriteString(err.Error())
+		}
+		sb.WriteString("\n\n")
+	}
+
+	logArgs := []string{"-u", UnitName, "-n", "100", "--no-pager", "-o", "short-iso"}
+	if os.Geteuid() != 0 {
+		logArgs = append([]string{"--user"}, logArgs...)
+	}
+	sb.WriteString("=== journalctl -u warp-go.service (最近 100 行) ===\n")
+	if out, err := executil.RunCommand(5*time.Second, "journalctl", logArgs...); strings.TrimSpace(out) != "" {
+		sb.WriteString(strings.TrimSpace(out))
+	} else if err != nil {
+		sb.WriteString(err.Error())
+	} else {
+		sb.WriteString("(暂无日志输出)")
+	}
+	return sb.String()
 }
 
 // ExportedOutbound 用于写入 Sing-box outbounds 表的结构

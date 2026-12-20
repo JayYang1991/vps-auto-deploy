@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,7 +32,9 @@ type WarpActionRequest struct {
 }
 
 type WarpExportOutboundRequest struct {
-	Tag string `json:"tag"`
+	Tag      string `json:"tag"`
+	Mode     string `json:"mode"`      // "wireguard" (default) | "socks"
+	ProxyURL string `json:"proxy_url"` // used when mode == "socks"
 }
 
 // GetWarpStatus 获取 warp-go 安装、运行状态、TUN 设备可用性与脱敏配置摘要
@@ -55,6 +59,7 @@ func GetWarpStatus(c *gin.Context) {
 		"config_exists":     exists,
 		"binary_path":       warp.GetBinaryPath(),
 		"tun_available":     warp.HasTUNDevice(),
+		"detected":          warp.DetectWARPEnv(),
 		"summary":           summary,
 	})
 }
@@ -180,9 +185,17 @@ func RegisterWarpAccount(c *gin.Context) {
 	})
 }
 
-// CheckWarpTrace 检测当前 VPS 出口是否已通过 Cloudflare WARP
+type WarpCheckRequest struct {
+	Mode      string `json:"mode"`       // "direct" | "proxy" | "interface"
+	ProxyURL  string `json:"proxy_url"`  // e.g. "socks5://127.0.0.1:40000"
+	Interface string `json:"interface"`  // e.g. "WARP"
+}
+
+// CheckWarpTrace 检测当前 VPS / 代理 / WARP 网卡出口是否已通过 Cloudflare WARP
 func CheckWarpTrace(c *gin.Context) {
-	res, err := warp.CheckTrace()
+	var req WarpCheckRequest
+	_ = c.ShouldBindJSON(&req)
+	res, err := warp.CheckTraceWithOptions(req.Mode, req.ProxyURL, req.Interface)
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
 		return
@@ -190,7 +203,15 @@ func CheckWarpTrace(c *gin.Context) {
 	c.JSON(http.StatusOK, res)
 }
 
-// ExportWarpToSingboxOutbound 从 warp-go 导出 WireGuard 出站并写入 Sing-box outbounds 表
+// GetWarpLogs 获取 warp-go.service 的 systemctl status 与最近 journalctl 日志快照（兜底排查）
+func GetWarpLogs(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{
+		"unit": warp.UnitName,
+		"logs": warp.ReadServiceDiagnostics(),
+	})
+}
+
+// ExportWarpToSingboxOutbound 将 WARP 导入为 Sing-box 出站（支持 wireguard endpoint 或 socks5 代理模式）
 func ExportWarpToSingboxOutbound(c *gin.Context) {
 	var req WarpExportOutboundRequest
 	_ = c.ShouldBindJSON(&req)
@@ -198,30 +219,81 @@ func ExportWarpToSingboxOutbound(c *gin.Context) {
 	if tag == "" {
 		tag = "warp-out"
 	}
+	exportMode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if exportMode == "" {
+		exportMode = "wireguard"
+	}
 
-	exported, err := warp.ExportSingboxOutbound(tag)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error":       err.Error(),
-			"human_error": warp.HumanizeWarpError(err.Error()),
-		})
+	var obType, server, specJSON, label string
+	var serverPort int
+
+	switch exportMode {
+	case "wireguard":
+		exported, err := warp.ExportSingboxOutbound(tag)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{
+				"error":       err.Error(),
+				"human_error": warp.HumanizeWarpError(err.Error()),
+			})
+			return
+		}
+		obType = "wireguard"
+		server = exported.Server
+		serverPort = exported.ServerPort
+		specJSON = exported.RawJSON
+		label = "WireGuard endpoint"
+
+	case "socks":
+		proxyURL := strings.TrimSpace(req.ProxyURL)
+		if proxyURL == "" {
+			if env := warp.DetectWARPEnv(); env.DetectedProxyURL != "" {
+				proxyURL = env.DetectedProxyURL
+			} else {
+				proxyURL = "socks5://127.0.0.1:40000"
+			}
+		}
+		u, err := warp.ParseLoopbackProxy(proxyURL)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		portNum, err := strconv.Atoi(u.Port())
+		if err != nil || portNum < 1 || portNum > 65535 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "代理端口无效"})
+			return
+		}
+		obType = "socks"
+		server = u.Hostname()
+		serverPort = portNum
+		specBytes, _ := json.MarshalIndent(map[string]any{
+			"type":        "socks",
+			"tag":         tag,
+			"server":      server,
+			"server_port": serverPort,
+			"version":     "5",
+		}, "", "  ")
+		specJSON = string(specBytes)
+		label = "SOCKS5 出站"
+
+	default:
+		c.JSON(http.StatusBadRequest, gin.H{"error": "不支持的导出模式: " + exportMode})
 		return
 	}
 
 	now := time.Now()
 	var existingID int64
-	err = model.DB.QueryRow("SELECT id FROM outbounds WHERE tag = ?", exported.Tag).Scan(&existingID)
+	err := model.DB.QueryRow("SELECT id FROM outbounds WHERE tag = ?", tag).Scan(&existingID)
 	updated := false
 	if err == nil && existingID > 0 {
 		_, err = model.DB.Exec(
-			"UPDATE outbounds SET type = 'wireguard', server = ?, server_port = ?, spec_json = ?, enabled = 1, updated_at = ? WHERE id = ?",
-			exported.Server, exported.ServerPort, exported.RawJSON, now, existingID,
+			"UPDATE outbounds SET type = ?, server = ?, server_port = ?, spec_json = ?, enabled = 1, updated_at = ? WHERE id = ?",
+			obType, server, serverPort, specJSON, now, existingID,
 		)
 		updated = true
 	} else {
 		_, err = model.DB.Exec(
-			"INSERT INTO outbounds (tag, type, server, server_port, spec_json, priority, enabled, is_system, created_at, updated_at) VALUES (?, 'wireguard', ?, ?, ?, 20, 1, 0, ?, ?)",
-			exported.Tag, exported.Server, exported.ServerPort, exported.RawJSON, now, now,
+			"INSERT INTO outbounds (tag, type, server, server_port, spec_json, priority, enabled, is_system, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 20, 1, 0, ?, ?)",
+			tag, obType, server, serverPort, specJSON, now, now,
 		)
 	}
 	if err != nil {
@@ -229,9 +301,9 @@ func ExportWarpToSingboxOutbound(c *gin.Context) {
 		return
 	}
 
-	msg := "已导出并创建 Sing-box WireGuard endpoint: " + exported.Tag
+	msg := "已导出并创建 Sing-box " + label + ": " + tag
 	if updated {
-		msg = "已更新现有 Sing-box WireGuard endpoint: " + exported.Tag
+		msg = "已更新现有 Sing-box " + label + ": " + tag
 	}
 
 	applied := false
@@ -246,9 +318,10 @@ func ExportWarpToSingboxOutbound(c *gin.Context) {
 
 	c.JSON(http.StatusOK, gin.H{
 		"message":     msg,
-		"tag":         exported.Tag,
-		"server":      exported.Server,
-		"server_port": exported.ServerPort,
+		"mode":        exportMode,
+		"tag":         tag,
+		"server":      server,
+		"server_port": serverPort,
 		"updated":     updated,
 		"applied":     applied,
 		"apply_error": applyErrMsg,

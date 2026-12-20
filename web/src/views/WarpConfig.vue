@@ -299,36 +299,88 @@
       </div>
     </div>
 
-    <!-- Sing-box 无缝联动 + 出口验证卡片（已有 warp.conf 时展示） -->
-    <div v-if="!loading && status.config_exists" class="card" style="margin-bottom: 1.5rem; border-color: rgba(56, 189, 248, 0.28);">
-      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem;">
+    <!-- Sing-box 无缝联动 + 出口验证卡片（存在 warp.conf 或检测到本机 WARP 环境时展示） -->
+    <div v-if="!loading && (status.config_exists || status.detected.detected_proxy_url || status.detected.has_warp_interface)" class="card" style="margin-bottom: 1.5rem; border-color: rgba(56, 189, 248, 0.28);">
+      <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 1rem;">
         <div>
-          <div style="font-weight: 600; color: #f8fafc; font-size: 0.98rem;">🔗 Sing-box 分流联动与出口验证</div>
-          <p style="color: #94a3b8; font-size: 0.82rem; margin-top: 0.25rem; line-height: 1.5;">
-            推荐将 WARP 凭据直接导入为 Sing-box <code style="color: #38bdf8;">wireguard</code> 出站，按域名/流媒体分流且无需常驻 TUN 网卡。
+          <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+            <span style="font-weight: 600; color: #f8fafc; font-size: 0.98rem;">🔗 Sing-box 分流联动与出口验证</span>
+            <span v-if="status.detected.has_warp_interface" class="badge badge-success" style="font-size: 0.68rem;">
+              已检测到 WARP 网卡
+            </span>
+            <span v-if="status.detected.detected_proxy_url" class="badge badge-primary" style="font-size: 0.68rem;">
+              已检测到代理 {{ status.detected.detected_proxy_url }}
+            </span>
+          </div>
+          <p style="color: #94a3b8; font-size: 0.82rem; margin-top: 0.3rem; line-height: 1.5;">
+            按需选择导入方式：<strong>WireGuard Endpoint</strong>（推荐，无需常驻进程，支持 LXC/无 TUN）；
+            <strong>SOCKS5 出站</strong>（复用本机 WARP 代理，适合官方客户端 / MASQUE）。
           </p>
         </div>
 
         <div style="display: flex; gap: 0.55rem; flex-wrap: wrap; align-items: center;">
-          <button @click="exportToSingbox" class="btn btn-primary" :disabled="exporting || !status.installed" style="font-size: 0.82rem; padding: 0.42rem 0.85rem;">
-            {{ exporting ? '导出中...' : '📦 一键导入为 Sing-box 出站' }}
+          <button
+            @click="exportToSingbox('wireguard')"
+            :class="['btn', !status.detected.detected_proxy_url ? 'btn-primary' : 'btn-secondary']"
+            :disabled="exporting || !status.installed || !status.config_exists"
+            style="font-size: 0.8rem; padding: 0.42rem 0.8rem;"
+            title="从 warp.conf 导出 Sing-box 1.14 WireGuard endpoint（无需常驻进程）"
+          >
+            {{ exporting ? '导出中...' : '📦 导入为 WireGuard Endpoint' }}
           </button>
-          <router-link v-if="singboxExported" to="/services?tab=singbox&sub=outbounds" class="btn btn-secondary" style="font-size: 0.82rem; padding: 0.42rem 0.75rem;">
+          <button
+            @click="exportToSingbox('socks')"
+            :class="['btn', status.detected.detected_proxy_url ? 'btn-primary' : 'btn-secondary']"
+            :disabled="exporting"
+            style="font-size: 0.8rem; padding: 0.42rem 0.8rem;"
+            title="将本机 WARP SOCKS5 代理端口导入为 Sing-box socks 出站（适合官方客户端 / MASQUE）"
+          >
+            {{ exporting ? '导出中...' : '🔌 导入为 SOCKS5 出站' }}
+          </button>
+          <router-link v-if="singboxExported" to="/services?tab=singbox&sub=outbounds" class="btn btn-secondary" style="font-size: 0.8rem; padding: 0.42rem 0.75rem;">
             前往出站规则 →
           </router-link>
-          <button @click="checkTrace" class="btn btn-secondary" :disabled="checkingTrace" style="font-size: 0.82rem; padding: 0.42rem 0.8rem;">
-            {{ checkingTrace ? '检测中...' : '🔍 检测出口状态' }}
-          </button>
         </div>
       </div>
 
-      <div v-if="traceResult" style="margin-top: 0.9rem; padding: 0.7rem 0.9rem; border-radius: 0.45rem; background: #0f172a; border: 1px solid #1e293b; display: flex; gap: 1.25rem; flex-wrap: wrap; align-items: center; font-size: 0.82rem;">
+      <!-- 出口探测方式选择器（默认自动识别，支持手动覆盖） -->
+      <div style="margin-top: 0.9rem; padding: 0.75rem 0.9rem; border-radius: 0.45rem; background: #0f172a; border: 1px solid #1e293b; display: flex; gap: 0.65rem; flex-wrap: wrap; align-items: center;">
+        <span style="font-size: 0.8rem; color: #94a3b8;">探测方式:</span>
+        <select v-model="probeForm.mode" class="form-input" style="width: auto; min-width: 170px; padding: 0.35rem 0.6rem; font-size: 0.8rem;">
+          <option value="auto">自动识别（推荐）</option>
+          <option value="proxy">本地代理 (SOCKS5 / HTTP)</option>
+          <option value="interface">指定网卡 (TUN)</option>
+          <option value="direct">默认直连出口</option>
+        </select>
+        <input
+          v-if="probeForm.mode === 'proxy'"
+          v-model="probeForm.proxy_url"
+          type="text"
+          placeholder="socks5://127.0.0.1:40000"
+          class="form-input"
+          style="width: 240px; padding: 0.35rem 0.6rem; font-size: 0.8rem; font-family: monospace;"
+        />
+        <input
+          v-if="probeForm.mode === 'interface'"
+          v-model="probeForm.interface"
+          type="text"
+          placeholder="WARP"
+          class="form-input"
+          style="width: 140px; padding: 0.35rem 0.6rem; font-size: 0.8rem; font-family: monospace;"
+        />
+        <button @click="checkTrace" class="btn btn-secondary" :disabled="checkingTrace" style="font-size: 0.8rem; padding: 0.35rem 0.8rem;">
+          {{ checkingTrace ? '检测中...' : '🔍 检测出口状态' }}
+        </button>
+      </div>
+
+      <div v-if="traceResult" style="margin-top: 0.75rem; padding: 0.7rem 0.9rem; border-radius: 0.45rem; background: #0f172a; border: 1px solid #1e293b; display: flex; gap: 1.25rem; flex-wrap: wrap; align-items: center; font-size: 0.82rem;">
         <span>
           WARP 状态：
           <span :class="['badge', traceResult.active ? 'badge-success' : 'badge-secondary']">
             {{ traceResult.warp === 'plus' ? 'WARP+ 已启用' : (traceResult.active ? '已启用 (on)' : traceResult.warp) }}
           </span>
         </span>
+        <span v-if="traceResult.target" style="color: #64748b; font-family: monospace; font-size: 0.76rem;">通道: {{ traceResult.target }}</span>
         <span style="color: #94a3b8;">出口 IP: <strong style="color: #38bdf8;">{{ traceResult.ip || '-' }}</strong></span>
         <span style="color: #94a3b8;">地区: <strong style="color: #f1f5f9;">{{ traceResult.loc || '-' }}</strong></span>
         <span style="color: #94a3b8;">节点机房: <strong style="color: #f1f5f9;">{{ traceResult.colo || '-' }}</strong></span>
@@ -483,6 +535,9 @@
             <h3 style="font-size: 1.05rem; font-weight: 600; color: #f8fafc;">warp-go.service 实时日志</h3>
           </div>
           <div style="display: flex; gap: 0.5rem;">
+            <button @click="fetchLogSnapshot" class="btn btn-secondary" style="font-size: 0.75rem; padding: 0.3rem 0.65rem;">
+              🔄 刷新快照
+            </button>
             <button @click="copyToClipboard(logModal.lines.join('\n'), 'WARP 服务日志')" class="btn btn-secondary" style="font-size: 0.75rem; padding: 0.3rem 0.65rem;">
               📋 复制
             </button>
@@ -532,7 +587,13 @@ const showRegisterPanel = ref(false)
 const registerOutput = ref('')
 const registerHint = ref('')
 
-const traceResult = ref<{ ip: string; loc: string; colo: string; warp: string; active: boolean } | null>(null)
+const traceResult = ref<{ ip: string; loc: string; colo: string; warp: string; active: boolean; mode?: string; target?: string } | null>(null)
+
+const probeForm = reactive({
+  mode: 'auto' as 'auto' | 'direct' | 'proxy' | 'interface',
+  proxy_url: 'socks5://127.0.0.1:40000',
+  interface: 'WARP',
+})
 
 const modeOptions = [
   {
@@ -581,6 +642,12 @@ const status = reactive({
   config_exists: false,
   binary_path: '',
   tun_available: true,
+  detected: {
+    has_warp_interface: false,
+    detected_proxy_url: '',
+    detected_proxy_source: '',
+    recommended_probe_mode: 'direct',
+  },
   summary: {
     has_account: false,
     account_type: '',
@@ -645,6 +712,9 @@ async function loadStatus() {
   try {
     const res = await api.get('/warp/status')
     Object.assign(status, res.data)
+    if (res.data.detected?.detected_proxy_url) {
+      probeForm.proxy_url = res.data.detected.detected_proxy_url
+    }
     const s = res.data.summary || {}
     configForm.mode = s.mode && s.mode !== 'unconfigured' ? s.mode : 'non_global'
     configForm.endpoint = s.endpoint || '162.159.193.10:2408'
@@ -779,12 +849,16 @@ async function serviceAction(action: 'start' | 'stop' | 'restart') {
 async function checkTrace() {
   checkingTrace.value = true
   try {
-    const res = await api.post('/warp/check')
+    const res = await api.post('/warp/check', {
+      mode: probeForm.mode,
+      proxy_url: probeForm.proxy_url,
+      interface: probeForm.interface,
+    })
     traceResult.value = res.data
     if (res.data.active) {
       toast.success(`检测到 WARP 出口已生效（${res.data.ip} / ${res.data.loc}）`)
     } else {
-      toast.warning(`当前默认出口未走 WARP（warp=${res.data.warp}）。若仅用于 Sing-box 分流属正常现象。`)
+      toast.warning(`当前探测出口未走 WARP（warp=${res.data.warp}）。`)
     }
   } catch (err: any) {
     toast.error('检测失败: ' + (err.response?.data?.error || err.message))
@@ -793,17 +867,25 @@ async function checkTrace() {
   }
 }
 
-async function exportToSingbox() {
+async function exportToSingbox(mode: 'wireguard' | 'socks' = 'wireguard') {
+  const isSocks = mode === 'socks'
+  const targetProxy = probeForm.proxy_url || status.detected.detected_proxy_url || 'socks5://127.0.0.1:40000'
   const ok = await showConfirm({
-    title: '一键导入为 Sing-box 出站规则？',
-    message: '将从当前 warp.conf 导出 wireguard 出站配置并写入（或覆盖）标签为 warp-out 的 Sing-box 出站规则。是否继续？',
+    title: isSocks ? '导入为 Sing-box SOCKS5 出站？' : '导入为 Sing-box WireGuard Endpoint？',
+    message: isSocks
+      ? `将创建（或覆盖）标签为 warp-out 的 SOCKS5 出站，指向本机代理 ${targetProxy}，并自动写入磁盘重载 Sing-box。是否继续？`
+      : '将从当前 warp.conf 导出 WireGuard endpoint 并写入（或覆盖）标签为 warp-out 的记录，且自动写入磁盘重载 Sing-box。是否继续？',
     confirmText: '确认导入',
   })
   if (!ok) return
 
   exporting.value = true
   try {
-    const res = await api.post('/warp/export-singbox-outbound', { tag: 'warp-out' })
+    const res = await api.post('/warp/export-singbox-outbound', {
+      tag: 'warp-out',
+      mode,
+      proxy_url: isSocks ? targetProxy : '',
+    })
     singboxExported.value = true
     toast.success(res.data.message || '已导入 Sing-box 出站规则')
   } catch (err: any) {
@@ -814,14 +896,36 @@ async function exportToSingbox() {
   }
 }
 
+async function fetchLogSnapshot() {
+  try {
+    const res = await api.get('/warp/logs')
+    const raw = (res.data?.logs || '').trim()
+    if (raw) {
+      logModal.lines = raw.split('\n')
+      nextTick(() => {
+        if (logContainer.value) {
+          logContainer.value.scrollTop = logContainer.value.scrollHeight
+        }
+      })
+    } else if (logModal.lines.length === 0) {
+      logModal.lines.push('[系统提示] 当前暂无 warp-go.service 日志输出。')
+    }
+  } catch (err: any) {
+    logModal.lines.push(`[ERROR] 拉取诊断快照失败: ${err.response?.data?.error || err.message}`)
+  }
+}
+
 async function openLogs() {
   logModal.lines = []
   logModal.show = true
 
+  // 先拉取 HTTP 诊断快照（systemctl status + journalctl），确保即使 SSE 被反代缓冲/拦截也能立即看到崩溃原因
+  await fetchLogSnapshot()
+
   const secret = getSecretPath()
   const ticket = await getStreamTicket()
   if (!ticket) {
-    toast.error('安全日志流票据申请失败，请检查网络连接或重新登录')
+    toast.warning('实时日志流票据申请失败，当前仅展示静态日志快照')
     return
   }
   const activeNodeId = localStorage.getItem('active_node_id') || '1'
@@ -843,9 +947,14 @@ async function openLogs() {
       }
     })
   }
+  es.addEventListener('error', (e: any) => {
+    if (e.data) {
+      logModal.lines.push(`[ERROR] ${e.data}`)
+    }
+  })
   es.onerror = () => {
     if (logModal.lines.length === 0 && es.readyState === EventSource.CLOSED) {
-      logModal.lines.push('[ERROR] 无法建立 warp-go.service 日志流连接，请确认面板版本已包含 warp-go 日志白名单。')
+      logModal.lines.push('[ERROR] 无法建立 warp-go.service 实时日志流连接，请点击「刷新快照」查看。')
     }
   }
   logModal.eventSource = es

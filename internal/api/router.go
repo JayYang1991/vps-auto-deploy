@@ -143,6 +143,7 @@ func SetupRouter(webFS fs.FS) *gin.Engine {
 			api.POST("/warp/config", handler.SaveWarpConfig)
 			api.POST("/warp/register", handler.RegisterWarpAccount)
 			api.POST("/warp/check", handler.CheckWarpTrace)
+			api.GET("/warp/logs", handler.GetWarpLogs)
 			api.POST("/warp/export-singbox-outbound", handler.ExportWarpToSingboxOutbound)
 			api.POST("/warp/action", handler.ActionWarpService)
 

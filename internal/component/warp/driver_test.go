@@ -212,4 +212,20 @@ PublicKey = xyz
 	if s := ParseConfigSummary(teamConf); s.AccountType != "team" {
 		t.Fatalf("expected account_type team, got %q", s.AccountType)
 	}
+
+	if !isLoopbackHost("127.0.0.1") || !isLoopbackHost("localhost") || !isLoopbackHost("::1") {
+		t.Fatalf("expected loopback hosts to pass")
+	}
+	if isLoopbackHost("169.254.169.254") || isLoopbackHost("example.com") {
+		t.Fatalf("expected non-loopback hosts to be rejected")
+	}
+	if _, err := CheckTraceWithOptions("proxy", "socks5://169.254.169.254:1080", ""); err == nil {
+		t.Fatalf("expected SSRF non-loopback proxy to be rejected")
+	}
+	if got := parseWarpCliProxyPort("Proxy port: 40000\nMode: WarpProxy"); got != 40000 {
+		t.Fatalf("expected parsed proxy port 40000, got %d", got)
+	}
+	if got := parseWarpCliProxyPort("Mode: Warp"); got != 0 {
+		t.Fatalf("expected 0 when no proxy port present, got %d", got)
+	}
 }
