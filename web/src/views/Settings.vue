@@ -69,10 +69,22 @@
         <div v-else>
           <div style="font-size: 1.5rem; margin-bottom: 0.5rem;">⏳</div>
           <div style="font-size: 0.9rem; font-weight: 600; color: #38bdf8; margin-bottom: 0.5rem;">
-            正在上传并校验安装包 ELF 架构与完整性...
+            <span v-if="uploadProgress < 100">
+              正在上传安装包... {{ uploadProgress }}% ({{ formatBytes(uploadLoaded) }} / {{ formatBytes(uploadTotal) }})
+            </span>
+            <span v-else>
+              上传完成，正在校验安装包 ELF 架构与完整性...
+            </span>
           </div>
-          <div style="width: 100%; max-width: 300px; height: 6px; background: #334155; border-radius: 3px; margin: 0 auto; overflow: hidden;">
-            <div style="height: 100%; background: #6366f1; width: 100%; animation: indeterminate 1.5s infinite linear;"></div>
+          <div style="width: 100%; max-width: 340px; height: 8px; background: #334155; border-radius: 4px; margin: 0 auto; overflow: hidden;">
+            <div
+              v-if="uploadProgress < 100"
+              :style="{ height: '100%', background: '#38bdf8', width: uploadProgress + '%', transition: 'width 0.15s ease' }"
+            ></div>
+            <div
+              v-else
+              style="height: 100%; background: #6366f1; width: 100%; animation: indeterminate 1.5s infinite linear;"
+            ></div>
           </div>
         </div>
       </div>
@@ -714,6 +726,9 @@ const sysInfo = reactive({
 // 安装包仓库与上传
 const packages = ref<any[]>([])
 const uploading = ref(false)
+const uploadProgress = ref(0)
+const uploadLoaded = ref(0)
+const uploadTotal = ref(0)
 const isDragging = ref(false)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const isLocalUpgrading = ref(false)
@@ -843,14 +858,32 @@ function handleDrop(event: DragEvent) {
   }
 }
 
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B'
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB'
+  return (bytes / 1024 / 1024).toFixed(2) + ' MB'
+}
+
 async function uploadPackageFile(file: File) {
   uploading.value = true
+  uploadProgress.value = 0
+  uploadLoaded.value = 0
+  uploadTotal.value = file.size || 0
   const formData = new FormData()
   formData.append('package', file)
 
   try {
     const res = await api.post('/system/upgrade/package', formData, {
+      timeout: 0, // 禁用全局 60s 超时，避免大文件在慢速/跨境链路上被中断
       headers: { 'Content-Type': 'multipart/form-data' },
+      onUploadProgress: (progressEvent) => {
+        const total = progressEvent.total || file.size || 0
+        uploadTotal.value = total
+        uploadLoaded.value = progressEvent.loaded || 0
+        if (total > 0) {
+          uploadProgress.value = Math.min(100, Math.round((progressEvent.loaded * 100) / total))
+        }
+      },
     })
     toast.success(`安装包上传成功！架构: ${res.data.arch}，版本: ${res.data.version}（已自动覆盖同架构旧包）`)
     await loadPackages()
@@ -858,6 +891,9 @@ async function uploadPackageFile(file: File) {
     toast.error('安装包校验或上传失败: ' + (err.response?.data?.error || err.message))
   } finally {
     uploading.value = false
+    uploadProgress.value = 0
+    uploadLoaded.value = 0
+    uploadTotal.value = 0
   }
 }
 
