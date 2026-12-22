@@ -69,6 +69,9 @@ func TestBuildRelayOutbound(t *testing.T) {
 	if parsedSpec["uuid"] != "test-uuid-1111" || parsedSpec["flow"] != "xtls-rprx-vision" {
 		t.Errorf("parsedSpec mismatch: %+v", parsedSpec)
 	}
+	if parsedSpec["packet_encoding"] != "xudp" {
+		t.Errorf("expected packet_encoding xudp, got %v", parsedSpec["packet_encoding"])
+	}
 
 	// 2. 测试 VLESS-WS 使用隧道域名生成
 	wsSpec := model.VLESSWSSpec{

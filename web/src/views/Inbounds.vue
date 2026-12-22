@@ -214,9 +214,19 @@
               <input v-model="realitySpec.public_key" class="input" placeholder="选填：留空将自动根据私钥推导，或点击右上角生成" />
             </div>
 
-            <div>
-              <label style="display: block; font-size: 0.75rem; color: #94a3b8; margin-bottom: 0.25rem;">Short ID (短 ID)</label>
-              <input v-model="realitySpec.short_id" class="input" required placeholder="8位十六进制" />
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
+              <div>
+                <label style="display: block; font-size: 0.75rem; color: #94a3b8; margin-bottom: 0.25rem;">Short ID (短 ID)</label>
+                <input v-model="realitySpec.short_id" class="input" required placeholder="8位十六进制" />
+              </div>
+              <div>
+                <label style="display: block; font-size: 0.75rem; color: #94a3b8; margin-bottom: 0.25rem;">UDP 数据包编码 (Packet Encoding)</label>
+                <select v-model="realitySpec.packet_encoding" class="input">
+                  <option value="xudp">xudp (推荐，标准高效 UDP 包装)</option>
+                  <option value="packetaddr">packetaddr (兼容旧版)</option>
+                  <option value="none">关闭 (不写入该字段)</option>
+                </select>
+              </div>
             </div>
           </div>
 
@@ -531,6 +541,7 @@ const realitySpec = reactive({
   public_key: '',
   short_id: '',
   fingerprint: 'chrome',
+  packet_encoding: 'xudp',
 })
 
 const wsSpec = reactive({
@@ -703,6 +714,7 @@ async function openCreateModal() {
   form.enabled = true
   realitySpec.server_name = 'dl.google.com'
   realitySpec.handshake_server = 'dl.google.com'
+  realitySpec.packet_encoding = 'xudp'
   wsSpec.path = '/ws'
   wsSpec.group_domain = ''
   socksSpec.username = ''
@@ -753,6 +765,7 @@ function openEditModal(ib: any) {
     realitySpec.public_key = spec.public_key || ''
     realitySpec.short_id = spec.short_id || ''
     realitySpec.fingerprint = spec.fingerprint || 'chrome'
+    realitySpec.packet_encoding = spec.packet_encoding || 'xudp'
   } else if (ib.protocol === 'vless-ws') {
     wsSpec.path = spec.path || '/ws'
     wsSpec.group_domain = spec.group_domain || spec.host || ''
@@ -1130,6 +1143,11 @@ async function showShareModal(ib: any) {
       sid: spec.short_id || '',
       type: 'tcp',
     })
+    const rawPe = (spec.packet_encoding || '').trim()
+    const pe = rawPe === '' ? 'xudp' : rawPe.toLowerCase() === 'none' ? '' : rawPe
+    if (pe) {
+      q.set('packetEncoding', pe)
+    }
 
     const uri = `vless://${m.uuid}@${ip}:${ib.port}?${q.toString()}#${encodeURIComponent(remark)}`
     shareModal.title = `${remark} (默认用户: ${m.name})`

@@ -82,6 +82,9 @@ func GenerateClashMetaConfig(member *model.Member) (string, error) {
 					"short-id":   spec.ShortID,
 				},
 			}
+			if pe := spec.ResolvePacketEncoding(); pe != "" {
+				proxy["packet-encoding"] = pe
+			}
 			proxies = append(proxies, proxy)
 			proxyNames = append(proxyNames, name)
 

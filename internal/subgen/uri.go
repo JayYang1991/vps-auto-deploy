@@ -212,6 +212,9 @@ func GenerateURIs(member *model.Member) ([]string, error) {
 			q.Set("pbk", pbk)
 			q.Set("sid", spec.ShortID)
 			q.Set("type", "tcp")
+			if pe := spec.ResolvePacketEncoding(); pe != "" {
+				q.Set("packetEncoding", pe)
+			}
 
 			u := fmt.Sprintf("vless://%s@%s:%d?%s#%s", member.UUID, serverHost, ib.Port, q.Encode(), url.QueryEscape(remark))
 			uris = append(uris, u)

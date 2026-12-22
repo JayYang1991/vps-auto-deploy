@@ -250,6 +250,9 @@ func BuildRelayOutbound(targetNode *model.Node, inbound *model.Inbound, tunnelDo
 
 		specMap["uuid"] = memberUUID
 		specMap["flow"] = flow
+		if pe := spec.ResolvePacketEncoding(); pe != "" {
+			specMap["packet_encoding"] = pe
+		}
 		specMap["tls"] = map[string]interface{}{
 			"enabled":     true,
 			"server_name": sni,

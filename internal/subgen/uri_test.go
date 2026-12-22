@@ -64,6 +64,9 @@ func TestClusterPrefixSubgen(t *testing.T) {
 	if !strings.Contains(uris[0], expectedPart) {
 		t.Fatalf("URI should contain encoded HK flag prefix, got: %s", uris[0])
 	}
+	if !strings.Contains(uris[0], "packetEncoding=xudp") {
+		t.Fatalf("URI should default to packetEncoding=xudp, got: %s", uris[0])
+	}
 
 	// 2. Test Clash Meta config
 	clashYaml, err := GenerateClashMetaConfig(member)
@@ -73,6 +76,9 @@ func TestClusterPrefixSubgen(t *testing.T) {
 	if !strings.Contains(clashYaml, "香港主控 | vless-vision-443") {
 		t.Fatalf("Clash YAML should contain customized node name, got:\n%s", clashYaml)
 	}
+	if !strings.Contains(clashYaml, "packet-encoding: xudp") {
+		t.Fatalf("Clash YAML should default to packet-encoding: xudp, got:\n%s", clashYaml)
+	}
 
 	// 3. Test Singbox client config
 	singboxJSON, err := GenerateSingboxClientConfig(member)
@@ -81,6 +87,12 @@ func TestClusterPrefixSubgen(t *testing.T) {
 	}
 	if !strings.Contains(singboxJSON, "🇭🇰 香港主控 | vless-vision-443") {
 		t.Fatalf("Singbox JSON should contain customized node tag, got:\n%s", singboxJSON)
+	}
+	if !strings.Contains(singboxJSON, `"packet_encoding": "xudp"`) {
+		t.Fatalf("Singbox JSON should default to packet_encoding xudp, got:\n%s", singboxJSON)
+	}
+	if !strings.Contains(singboxJSON, `"short_id": "mock-sid"`) {
+		t.Fatalf("Singbox JSON should use short_id key, got:\n%s", singboxJSON)
 	}
 
 	// 4. Test SOCKS inbound support

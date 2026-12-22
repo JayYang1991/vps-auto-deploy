@@ -70,9 +70,12 @@ func GenerateSingboxClientConfig(member *model.Member) (string, error) {
 					"reality": map[string]interface{}{
 						"enabled":    true,
 						"public_key": pbk,
-						"short-id":   spec.ShortID,
+						"short_id":   spec.ShortID,
 					},
 				},
+			}
+			if pe := spec.ResolvePacketEncoding(); pe != "" {
+				outbound["packet_encoding"] = pe
 			}
 			outbounds = append(outbounds, outbound)
 			outboundTags = append(outboundTags, tag)

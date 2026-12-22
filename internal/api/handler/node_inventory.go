@@ -258,10 +258,18 @@ func buildInventoryItem(ib model.Inbound, nodeName, serverHost string, member *m
 		q.Set("pbk", pbk)
 		q.Set("sid", spec.ShortID)
 		q.Set("type", "tcp")
+		pe := spec.ResolvePacketEncoding()
+		if pe != "" {
+			q.Set("packetEncoding", pe)
+		}
 
 		item.Link = fmt.Sprintf("vless://%s@%s:%d?%s#%s", uuid, serverHost, ib.Port, q.Encode(), url.QueryEscape(displayName))
 
 		// 生成 Clash Meta YAML 格式片段
+		packetEncodingLine := ""
+		if pe != "" {
+			packetEncodingLine = fmt.Sprintf("\n  packet-encoding: \"%s\"", pe)
+		}
 		item.ClashSnippet = fmt.Sprintf(`- name: "%s"
   type: vless
   server: "%s"
@@ -269,13 +277,13 @@ func buildInventoryItem(ib model.Inbound, nodeName, serverHost string, member *m
   uuid: "%s"
   network: tcp
   tls: true
-  udp: true
+  udp: true%s
   flow: "%s"
   servername: "%s"
   reality-opts:
     public-key: "%s"
     short-id: "%s"
-  client-fingerprint: "%s"`, displayName, serverHost, ib.Port, uuid, flow, sni, pbk, spec.ShortID, fp)
+  client-fingerprint: "%s"`, displayName, serverHost, ib.Port, uuid, packetEncodingLine, flow, sni, pbk, spec.ShortID, fp)
 
 	case "vless-ws":
 		item.ProtocolLabel = "VLESS WebSocket (Argo)"

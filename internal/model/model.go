@@ -2,6 +2,7 @@ package model
 
 import (
 	"database/sql"
+	"strings"
 	"time"
 )
 
@@ -58,8 +59,24 @@ type VLESSRealitySpec struct {
 	HandshakePort   int    `json:"handshake_port"`   // 目标端口 (默认 443)
 	PrivateKey      string `json:"private_key"`      // Reality 私钥 (服务端)
 	PublicKey       string `json:"public_key"`       // Reality 公钥 (客户端)
-	ShortID         string `json:"short_id"`         // 8位十六进制
-	Fingerprint     string `json:"fingerprint"`      // 默认 chrome
+	ShortID         string `json:"short_id"`                  // 8位十六进制
+	Fingerprint     string `json:"fingerprint"`               // 默认 chrome
+	PacketEncoding  string `json:"packet_encoding,omitempty"` // 默认 xudp；设为 "none" 表示显式关闭
+}
+
+// ResolvePacketEncoding 解析 VLESS-Reality 的 UDP 数据包编码策略。
+// 为兼容升级前的存量入站（spec_json 中无 packet_encoding 字段），空值默认返回 "xudp"；
+// 若显式配置为 "none"，则返回空字符串表示不写入该字段。
+func (s VLESSRealitySpec) ResolvePacketEncoding() string {
+	v := strings.TrimSpace(s.PacketEncoding)
+	switch strings.ToLower(v) {
+	case "":
+		return "xudp"
+	case "none":
+		return ""
+	default:
+		return v
+	}
 }
 
 // VLESSWSSpec 是 VLESS-WS 协议参数 (搭配 Cloudflared)
