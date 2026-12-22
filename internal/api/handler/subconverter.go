@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"gopkg.in/yaml.v3"
 	"vps-auto-deploy/internal/component/subconverter"
 	"vps-auto-deploy/internal/model"
 	"vps-auto-deploy/internal/pkg/netutil"
@@ -696,6 +698,8 @@ func ProxySubconverterConvert(target, sourceSubURL, configTemplate string, extra
 
 	if target == "singbox" && len(body) > 0 {
 		body = PatchSingboxTLSAndTransportSNI(body)
+	} else if (target == "clash" || strings.HasPrefix(target, "clash")) && len(body) > 0 {
+		body = PatchClashPacketEncoding(body, sourceSubURL)
 	}
 
 	contentType := resp.Header.Get("Content-Type")
@@ -775,6 +779,124 @@ func PatchSingboxTLSAndTransportSNI(rawJSON []byte) []byte {
 		return rawJSON
 	}
 	return patched
+}
+
+// PatchClashPacketEncoding 回填 Subconverter 导出 Clash/Mihomo YAML 时丢弃的 VLESS packet-encoding 字段
+func PatchClashPacketEncoding(rawYAML []byte, sourceSubURL string) []byte {
+	if len(rawYAML) == 0 || strings.TrimSpace(sourceSubURL) == "" {
+		return rawYAML
+	}
+
+	byRemark := make(map[string]string)
+	byHostPort := make(map[string]string)
+
+	for _, rawURI := range strings.Split(sourceSubURL, "|") {
+		rawURI = strings.TrimSpace(rawURI)
+		if !strings.HasPrefix(strings.ToLower(rawURI), "vless://") {
+			continue
+		}
+		u, err := url.Parse(rawURI)
+		if err != nil {
+			continue
+		}
+		pe := strings.TrimSpace(u.Query().Get("packetEncoding"))
+		if pe == "" || strings.EqualFold(pe, "none") {
+			continue
+		}
+		remark := u.Fragment
+		if unescaped, err := url.QueryUnescape(remark); err == nil && unescaped != "" {
+			remark = unescaped
+		}
+		if remark != "" {
+			byRemark[remark] = pe
+		}
+		host := strings.TrimSpace(u.Hostname())
+		port := strings.TrimSpace(u.Port())
+		if host != "" && port != "" {
+			byHostPort[host+":"+port] = pe
+		}
+	}
+
+	if len(byRemark) == 0 && len(byHostPort) == 0 {
+		return rawYAML
+	}
+
+	var doc yaml.Node
+	if err := yaml.Unmarshal(rawYAML, &doc); err != nil {
+		return rawYAML
+	}
+	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
+		return rawYAML
+	}
+	root := doc.Content[0]
+	if root.Kind != yaml.MappingNode {
+		return rawYAML
+	}
+
+	var proxiesNode *yaml.Node
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value == "proxies" && root.Content[i+1].Kind == yaml.SequenceNode {
+			proxiesNode = root.Content[i+1]
+			break
+		}
+	}
+	if proxiesNode == nil {
+		return rawYAML
+	}
+
+	modified := false
+	for _, proxyNode := range proxiesNode.Content {
+		if proxyNode.Kind != yaml.MappingNode {
+			continue
+		}
+		var pType, pName, pServer, pPort, existingPE string
+		for i := 0; i+1 < len(proxyNode.Content); i += 2 {
+			k := proxyNode.Content[i].Value
+			v := strings.TrimSpace(proxyNode.Content[i+1].Value)
+			switch k {
+			case "type":
+				pType = strings.ToLower(v)
+			case "name":
+				pName = v
+			case "server":
+				pServer = v
+			case "port":
+				pPort = v
+			case "packet-encoding":
+				existingPE = v
+			}
+		}
+		if pType != "vless" || existingPE != "" {
+			continue
+		}
+
+		pe := byRemark[pName]
+		if pe == "" && pServer != "" && pPort != "" {
+			pe = byHostPort[pServer+":"+pPort]
+		}
+		if pe == "" {
+			continue
+		}
+
+		proxyNode.Content = append(proxyNode.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: "packet-encoding"},
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: pe},
+		)
+		modified = true
+	}
+
+	if !modified {
+		return rawYAML
+	}
+
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(&doc); err != nil {
+		return rawYAML
+	}
+	_ = enc.Close()
+	return buf.Bytes()
 }
 
 // DefaultCustomRulesContent 预置的标准自定义规则模板范例

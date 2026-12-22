@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -299,6 +300,34 @@ func TestPatchSingboxTLSAndTransportSNI(t *testing.T) {
 	headers := transport["headers"].(map[string]interface{})
 	if headers["Host"] != "argo.example.com" {
 		t.Errorf("expected transport.headers.Host == 'argo.example.com', got '%v'", headers["Host"])
+	}
+}
+
+func TestPatchClashPacketEncoding(t *testing.T) {
+	sourceURLs := strings.Join([]string{
+		"vless://uuid-1@1.2.3.4:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=dl.google.com&fp=chrome&pbk=abc&sid=123&type=tcp&packetEncoding=xudp#US%20%7C%20reality-443",
+		"vless://uuid-2@5.6.7.8:443?encryption=none&security=tls&type=ws#JP%20%7C%20ws-443",
+		"vless://uuid-3@9.9.9.9:8443?encryption=none&security=reality&type=tcp&packetEncoding=none#HK%20%7C%20reality-none",
+	}, "|")
+
+	rawYAML := []byte(`mixed-port: 7890
+proxies:
+  - {name: "🇺🇸 US | reality-443", type: vless, server: 1.2.3.4, port: 443, uuid: uuid-1, udp: true}
+  - {name: "JP | ws-443", type: vless, server: 5.6.7.8, port: 443, uuid: uuid-2, udp: true}
+  - {name: "HK | reality-none", type: vless, server: 9.9.9.9, port: 8443, uuid: uuid-3, udp: true}
+  - {name: "SS-Node", type: ss, server: 2.2.2.2, port: 8388}
+`)
+
+	patched := string(PatchClashPacketEncoding(rawYAML, sourceURLs))
+
+	if !strings.Contains(patched, "packet-encoding: xudp") {
+		t.Fatalf("expected patched Clash YAML to contain 'packet-encoding: xudp', got:\n%s", patched)
+	}
+	if strings.Count(patched, "packet-encoding:") != 1 {
+		t.Fatalf("expected exactly 1 node to have packet-encoding, got:\n%s", patched)
+	}
+	if strings.Contains(patched, "packet-encoding: none") {
+		t.Fatalf("expected 'none' packetEncoding not to be injected, got:\n%s", patched)
 	}
 }
 
